@@ -9,22 +9,9 @@ Perakende optik mağazası (**Renk Optik**) için EDM Bilişim UBL-TR e-Fatura X
 
 ## Hızlı Başlangıç (Lokal Geliştirme)
 
-### Backend
-```bash
-cd backend
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-alembic upgrade head
-python -m app.seed
-uvicorn app.main:app --reload
-```
 
 API Dokümantasyonu (Swagger): `http://localhost:8000/docs`
 
-### Varsayılan Başlangıç Hesapları (`seed.py`)
-- **Yönetici (ADMIN):** `admin` / `Admin123!`
-- **Mağaza Personeli (STAFF):** `personel` / `Personel123!`
 
 ### Docker Compose ile Çalıştırma
 ```bash
