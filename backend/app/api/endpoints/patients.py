@@ -1,0 +1,182 @@
+from decimal import Decimal
+from typing import Optional
+
+from fastapi import APIRouter, HTTPException, Query, status
+from sqlalchemy import or_, select
+from sqlalchemy.orm import selectinload
+
+from app.core.deps import DBSession, StaffOrAdminUser
+from app.models.enums import SaleStatus
+from app.models.models import Patient, SalesForm, SalesFormItem
+from app.schemas.patient import (
+    PatientCreate,
+    PatientDetailRead,
+    PatientRead,
+    PatientUpdate,
+)
+from app.api.endpoints.sales import _to_read as sale_to_read
+from app.services.pricing import round_money
+
+router = APIRouter(prefix="/patients", tags=["Hasta Takibi (Patients)"])
+
+
+def _to_patient_read(patient: Patient) -> PatientRead:
+    completed_sales = [
+        s for s in (patient.sales_forms or []) if s.status == SaleStatus.COMPLETED
+    ]
+    total_spent = round_money(
+        sum((s.total_amount for s in completed_sales), Decimal("0.00"))
+    )
+    last_visit = max((s.created_at for s in completed_sales), default=None)
+    return PatientRead(
+        id=patient.id,
+        branch_id=patient.branch_id,
+        branch_name=patient.branch.name if patient.branch else f"Şube {patient.branch_id}",
+        first_name=patient.first_name,
+        last_name=patient.last_name,
+        full_name=patient.full_name,
+        phone=patient.phone,
+        address=patient.address,
+        has_glasses_rx=patient.has_glasses_rx,
+        has_lens_rx=patient.has_lens_rx,
+        prescription_data=patient.prescription_data,
+        notes=patient.notes,
+        sales_count=len(completed_sales),
+        total_spent=total_spent,
+        last_visit_at=last_visit,
+        created_at=patient.created_at,
+        updated_at=patient.updated_at,
+    )
+
+
+@router.get("", response_model=list[PatientRead])
+async def list_patients(
+    user: StaffOrAdminUser,
+    db: DBSession,
+    search: Optional[str] = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> list[PatientRead]:
+    stmt = (
+        select(Patient)
+        .options(selectinload(Patient.branch), selectinload(Patient.sales_forms))
+        .where(Patient.branch_id == user.branch_id)
+    )
+    if search:
+        term = f"%{search.strip()}%"
+        stmt = stmt.where(
+            or_(
+                Patient.first_name.ilike(term),
+                Patient.last_name.ilike(term),
+                Patient.phone.ilike(term),
+                Patient.address.ilike(term),
+            )
+        )
+    stmt = stmt.order_by(Patient.updated_at.desc(), Patient.id.desc()).limit(limit)
+    rows = (await db.execute(stmt)).scalars().all()
+    return [_to_patient_read(p) for p in rows]
+
+
+@router.get("/{patient_id}", response_model=PatientDetailRead)
+async def get_patient(
+    patient_id: int,
+    user: StaffOrAdminUser,
+    db: DBSession,
+) -> PatientDetailRead:
+    patient = (
+        await db.execute(
+            select(Patient)
+            .options(
+                selectinload(Patient.branch),
+                selectinload(Patient.sales_forms).selectinload(SalesForm.branch),
+                selectinload(Patient.sales_forms).selectinload(SalesForm.staff),
+                selectinload(Patient.sales_forms)
+                .selectinload(SalesForm.items)
+                .selectinload(SalesFormItem.brand),
+            )
+            .where(Patient.id == patient_id)
+        )
+    ).scalar_one_or_none()
+    if patient is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Hasta bulunamadı.")
+    if patient.branch_id != user.branch_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Yalnızca kendi şubenizdeki hastaları görüntüleyebilirsiniz.",
+        )
+    base = _to_patient_read(patient)
+    ordered_sales = sorted(
+        patient.sales_forms or [],
+        key=lambda s: (s.created_at, s.id),
+        reverse=True,
+    )
+    return PatientDetailRead(
+        **base.model_dump(),
+        sales=[sale_to_read(s) for s in ordered_sales],
+    )
+
+
+@router.post("", response_model=PatientRead, status_code=status.HTTP_201_CREATED)
+async def create_patient(
+    payload: PatientCreate,
+    user: StaffOrAdminUser,
+    db: DBSession,
+) -> PatientRead:
+    patient = Patient(
+        branch_id=user.branch_id,
+        first_name=payload.first_name.strip(),
+        last_name=payload.last_name.strip(),
+        phone=payload.phone.strip() if payload.phone else None,
+        address=payload.address.strip() if payload.address else None,
+        has_glasses_rx=payload.has_glasses_rx,
+        has_lens_rx=payload.has_lens_rx,
+        prescription_data=payload.prescription_data,
+        notes=payload.notes,
+    )
+    db.add(patient)
+    await db.commit()
+    refreshed = (
+        await db.execute(
+            select(Patient)
+            .options(selectinload(Patient.branch), selectinload(Patient.sales_forms))
+            .where(Patient.id == patient.id)
+        )
+    ).scalar_one()
+    return _to_patient_read(refreshed)
+
+
+@router.put("/{patient_id}", response_model=PatientRead)
+async def update_patient(
+    patient_id: int,
+    payload: PatientUpdate,
+    user: StaffOrAdminUser,
+    db: DBSession,
+) -> PatientRead:
+    patient = (
+        await db.execute(
+            select(Patient)
+            .options(selectinload(Patient.branch), selectinload(Patient.sales_forms))
+            .where(Patient.id == patient_id)
+        )
+    ).scalar_one_or_none()
+    if patient is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Hasta bulunamadı.")
+    if patient.branch_id != user.branch_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Yalnızca kendi şubenizdeki hastaları güncelleyebilirsiniz.",
+        )
+
+    for field, val in payload.model_dump(exclude_unset=True).items():
+        if isinstance(val, str):
+            val = val.strip()
+        setattr(patient, field, val)
+
+    await db.commit()
+    refreshed = (
+        await db.execute(
+            select(Patient)
+            .options(selectinload(Patient.branch), selectinload(Patient.sales_forms))
+            .where(Patient.id == patient.id)
+        )
+    ).scalar_one()
+    return _to_patient_read(refreshed)

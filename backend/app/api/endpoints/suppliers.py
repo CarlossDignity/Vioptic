@@ -1,0 +1,199 @@
+from fastapi import APIRouter, HTTPException, status
+from sqlalchemy import delete, select
+from sqlalchemy.orm import selectinload
+
+from app.core.audit import model_to_dict, record_audit_log
+from app.core.deps import AdminUser, DBSession, StaffOrAdminUser
+from app.models.enums import AuditAction
+from app.models.models import Brand, Supplier, SupplierBrand
+from app.schemas.common import MessageResponse
+from app.schemas.supplier import SupplierCreate, SupplierRead, SupplierUpdate
+
+router = APIRouter(prefix="/suppliers", tags=["Suppliers"])
+
+
+def _to_read(supplier: Supplier) -> SupplierRead:
+    return SupplierRead(
+        id=supplier.id,
+        vkn=supplier.vkn,
+        name=supplier.name,
+        tax_office=supplier.tax_office,
+        phone=supplier.phone,
+        email=supplier.email,
+        address=supplier.address,
+        notes=supplier.notes,
+        is_active=supplier.is_active,
+        brand_ids=[link.brand_id for link in supplier.brand_links],
+        created_at=supplier.created_at,
+    )
+
+
+@router.get("", response_model=list[SupplierRead])
+async def list_suppliers(
+    _user: StaffOrAdminUser,
+    db: DBSession,
+) -> list[SupplierRead]:
+    stmt = (
+        select(Supplier)
+        .options(selectinload(Supplier.brand_links))
+        .order_by(Supplier.name.asc())
+    )
+    suppliers = (await db.execute(stmt)).scalars().all()
+    return [_to_read(s) for s in suppliers]
+
+
+@router.post("", response_model=SupplierRead, status_code=status.HTTP_201_CREATED)
+async def create_supplier(
+    payload: SupplierCreate,
+    user: StaffOrAdminUser,
+    db: DBSession,
+) -> SupplierRead:
+    existing = await db.execute(select(Supplier).where(Supplier.vkn == payload.vkn.strip()))
+    if existing.scalar_one_or_none() is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"VKN '{payload.vkn}' ile kayıtlı tedarikçi zaten mevcut.",
+        )
+
+    supplier = Supplier(
+        vkn=payload.vkn.strip(),
+        name=payload.name.strip(),
+        tax_office=payload.tax_office,
+        phone=payload.phone,
+        email=payload.email,
+        address=payload.address,
+        notes=payload.notes,
+    )
+    db.add(supplier)
+    await db.flush()
+
+    for bid in set(payload.brand_ids):
+        brand = (await db.execute(select(Brand).where(Brand.id == bid))).scalar_one_or_none()
+        if brand:
+            db.add(SupplierBrand(supplier_id=supplier.id, brand_id=bid))
+
+    await record_audit_log(
+        db,
+        action=AuditAction.SUPPLIER_CREATE,
+        entity_type="Supplier",
+        entity_id=supplier.id,
+        user=user,
+        new_values=model_to_dict(supplier),
+        description=f"Yeni tedarikçi eklendi: {supplier.name} (VKN: {supplier.vkn})",
+    )
+    await db.commit()
+
+    refreshed = (
+        await db.execute(
+            select(Supplier)
+            .options(selectinload(Supplier.brand_links))
+            .where(Supplier.id == supplier.id)
+        )
+    ).scalar_one()
+    return _to_read(refreshed)
+
+
+@router.put("/{supplier_id}", response_model=SupplierRead)
+async def update_supplier(
+    supplier_id: int,
+    payload: SupplierUpdate,
+    admin: AdminUser,
+    db: DBSession,
+) -> SupplierRead:
+    supplier = (
+        await db.execute(
+            select(Supplier)
+            .options(selectinload(Supplier.brand_links))
+            .where(Supplier.id == supplier_id)
+        )
+    ).scalar_one_or_none()
+    if supplier is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tedarikçi bulunamadı.")
+
+    old_snapshot = model_to_dict(supplier)
+    for field, val in payload.model_dump(exclude_unset=True).items():
+        setattr(supplier, field, val)
+
+    await record_audit_log(
+        db,
+        action=AuditAction.SUPPLIER_UPDATE,
+        entity_type="Supplier",
+        entity_id=supplier.id,
+        user=admin,
+        old_values=old_snapshot,
+        new_values=model_to_dict(supplier),
+        description=f"Tedarikçi güncellendi: {supplier.name}",
+    )
+    await db.commit()
+    refreshed = (
+        await db.execute(
+            select(Supplier)
+            .options(selectinload(Supplier.brand_links))
+            .where(Supplier.id == supplier.id)
+        )
+    ).scalar_one()
+    return _to_read(refreshed)
+
+
+@router.post("/{supplier_id}/brands/{brand_id}", response_model=MessageResponse)
+async def link_supplier_brand(
+    supplier_id: int,
+    brand_id: int,
+    user: StaffOrAdminUser,
+    db: DBSession,
+) -> MessageResponse:
+    """Link a Supplier and Brand in the Many-to-Many SupplierBrand matrix."""
+    supplier = (await db.execute(select(Supplier).where(Supplier.id == supplier_id))).scalar_one_or_none()
+    brand = (await db.execute(select(Brand).where(Brand.id == brand_id))).scalar_one_or_none()
+    if not supplier or not brand:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tedarikçi veya marka bulunamadı.")
+
+    exists = (
+        await db.execute(
+            select(SupplierBrand).where(
+                SupplierBrand.supplier_id == supplier_id,
+                SupplierBrand.brand_id == brand_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if exists is None:
+        db.add(SupplierBrand(supplier_id=supplier_id, brand_id=brand_id))
+        await record_audit_log(
+            db,
+            action=AuditAction.SUPPLIER_UPDATE,
+            entity_type="SupplierBrand",
+            entity_id=f"{supplier_id}:{brand_id}",
+            user=user,
+            new_values={"supplier_id": supplier_id, "brand_id": brand_id, "linked": True},
+            description=f"Tedarikçi-Marka eşleştirildi: {supplier.name} ↔ {brand.name}",
+        )
+        await db.commit()
+    return MessageResponse(message=f"{supplier.name} ile {brand.name} eşleştirildi.")
+
+
+@router.delete("/{supplier_id}/brands/{brand_id}", response_model=MessageResponse)
+async def unlink_supplier_brand(
+    supplier_id: int,
+    brand_id: int,
+    admin: AdminUser,
+    db: DBSession,
+) -> MessageResponse:
+    """Remove a Supplier-Brand link from the matrix (ADMIN only)."""
+    await db.execute(
+        delete(SupplierBrand).where(
+            SupplierBrand.supplier_id == supplier_id,
+            SupplierBrand.brand_id == brand_id,
+        )
+    )
+    await record_audit_log(
+        db,
+        action=AuditAction.SUPPLIER_UPDATE,
+        entity_type="SupplierBrand",
+        entity_id=f"{supplier_id}:{brand_id}",
+        user=admin,
+        old_values={"supplier_id": supplier_id, "brand_id": brand_id, "linked": True},
+        new_values={"linked": False},
+        description=f"Tedarikçi-Marka eşleşmesi kaldırıldı ({supplier_id} ↔ {brand_id}).",
+    )
+    await db.commit()
+    return MessageResponse(message="Tedarikçi-Marka eşleşmesi kaldırıldı.")

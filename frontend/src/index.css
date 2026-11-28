@@ -1,0 +1,352 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+
+  /* Renk Optik Brand Palette — Light (Crisp White · Karbon · Kırmızı · Gri) */
+  --hig-bg: #ffffff;
+  --hig-bg-elevated: #ffffff;
+  --hig-bg-secondary: #f5f5f5;
+  --hig-sidebar: rgba(250, 250, 250, 0.96);
+  --hig-toolbar: rgba(255, 255, 255, 0.92);
+  --hig-material: rgba(255, 255, 255, 0.9);
+
+  /* Labels (Karbon & Gri) */
+  --hig-label: #171717;
+  --hig-label-secondary: #525252;
+  --hig-label-tertiary: #878787;
+
+  /* Fills & Separators */
+  --hig-fill: rgba(23, 23, 23, 0.055);
+  --hig-fill-secondary: rgba(23, 23, 23, 0.1);
+  --hig-fill-tertiary: rgba(23, 23, 23, 0.15);
+  --hig-separator: rgba(23, 23, 23, 0.1);
+  --hig-separator-strong: rgba(23, 23, 23, 0.18);
+
+  /* Brand Accent (Kırmızı #C72232) & Semantic Colors — Light */
+  --hig-blue: #c72232;
+  --hig-blue-hover: #a81b29;
+  --hig-blue-soft: rgba(199, 34, 50, 0.1);
+  --hig-green: #1f7a4d;
+  --hig-green-track: #248a57;
+  --hig-green-soft: rgba(31, 122, 77, 0.12);
+  --hig-orange: #b45309;
+  --hig-orange-soft: rgba(180, 83, 9, 0.12);
+  --hig-red: #c72232;
+  --hig-red-solid: #c72232;
+  --hig-red-soft: rgba(199, 34, 50, 0.12);
+  --hig-indigo: #171717;
+  --hig-indigo-soft: rgba(23, 23, 23, 0.08);
+
+  /* Shadows */
+  --hig-shadow-card: 0 1px 2px rgba(23, 23, 23, 0.045), 0 0 0 0.5px rgba(23, 23, 23, 0.09);
+  --hig-shadow-sheet: 0 24px 64px rgba(23, 23, 23, 0.16), 0 4px 16px rgba(23, 23, 23, 0.06),
+    0 0 0 0.5px rgba(23, 23, 23, 0.14);
+  --hig-shadow-thumb: 0 1px 3px rgba(23, 23, 23, 0.12), 0 0.5px 1px rgba(23, 23, 23, 0.08);
+}
+
+.dark {
+  color-scheme: dark;
+
+  /* Renk Optik Brand Palette — Dark (Karbon #171717 · Kırık Beyaz · Kırmızı · Gri) */
+  --hig-bg: #171717;
+  --hig-bg-elevated: #202020;
+  --hig-bg-secondary: #2a2a2a;
+  --hig-sidebar: rgba(23, 23, 23, 0.92);
+  --hig-toolbar: rgba(23, 23, 23, 0.88);
+  --hig-material: rgba(32, 32, 32, 0.84);
+
+  /* Labels (Kırık Beyaz & Gri) */
+  --hig-label: #f7f5f0;
+  --hig-label-secondary: #b8b5ae;
+  --hig-label-tertiary: #878787;
+
+  /* Fills & Separators */
+  --hig-fill: rgba(247, 245, 240, 0.08);
+  --hig-fill-secondary: rgba(247, 245, 240, 0.14);
+  --hig-fill-tertiary: rgba(247, 245, 240, 0.2);
+  --hig-separator: rgba(247, 245, 240, 0.1);
+  --hig-separator-strong: rgba(247, 245, 240, 0.18);
+
+  /* Brand Accent (Kırmızı #C72232) & Semantic Colors — Dark */
+  --hig-blue: #c72232;
+  --hig-blue-hover: #dc2f40;
+  --hig-blue-soft: rgba(199, 34, 50, 0.22);
+  --hig-green: #34d399;
+  --hig-green-track: #34d399;
+  --hig-green-soft: rgba(52, 211, 153, 0.16);
+  --hig-orange: #fbbf24;
+  --hig-orange-soft: rgba(251, 191, 36, 0.16);
+  --hig-red: #f25c69;
+  --hig-red-solid: #c72232;
+  --hig-red-soft: rgba(199, 34, 50, 0.22);
+  --hig-indigo: #f7f5f0;
+  --hig-indigo-soft: rgba(247, 245, 240, 0.12);
+
+  /* Shadows */
+  --hig-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 0 0 0.5px rgba(247, 245, 240, 0.08);
+  --hig-shadow-sheet: 0 28px 72px rgba(0, 0, 0, 0.62), 0 0 0 0.5px rgba(247, 245, 240, 0.14);
+  --hig-shadow-thumb: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+@layer base {
+  html,
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI",
+      Roboto, Helvetica, Arial, sans-serif;
+    background-color: var(--hig-bg);
+    color: var(--hig-label);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI",
+      Roboto, Helvetica, Arial, sans-serif;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.hig-material-sidebar {
+  background-color: var(--hig-sidebar);
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+}
+
+.hig-material-toolbar {
+  background-color: var(--hig-toolbar);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+}
+
+.hig-card {
+  background-color: var(--hig-bg-elevated);
+  box-shadow: var(--hig-shadow-card);
+}
+
+.hig-sheet {
+  background-color: var(--hig-bg-elevated);
+  box-shadow: var(--hig-shadow-sheet);
+}
+
+/* Subtle macOS-style scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 136, 0.28);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 136, 0.46);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+/* Print only thermal barcode label when printing */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .hig-printable-label,
+  .hig-printable-label * {
+    visibility: visible;
+  }
+  .hig-printable-label {
+    position: fixed;
+    left: 0;
+    top: 0;
+    box-shadow: none !important;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Untitled UI React — Application UI Design System (Tasarım 2)              */
+/* -------------------------------------------------------------------------- */
+.uui-root {
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+
+  /* Renk Optik Brand Palette — Untitled UI Light (Crisp White) */
+  --uui-bg: #ffffff;
+  --uui-surface: #ffffff;
+  --uui-surface-subtle: #fafafa;
+  --uui-surface-hover: #f5f5f5;
+  --uui-border: #e5e5e5;
+  --uui-border-strong: #d4d4d4;
+
+  --uui-text-primary: #171717;
+  --uui-text-secondary: #333333;
+  --uui-text-tertiary: #6b6b6b;
+  --uui-text-quaternary: #878787;
+
+  --uui-brand-50: #fdf2f3;
+  --uui-brand-100: #fce4e6;
+  --uui-brand-200: #f6c5ca;
+  --uui-brand-500: #d93040;
+  --uui-brand-600: #c72232;
+  --uui-brand-700: #a31a27;
+
+  --uui-success-bg: #ecfdf3;
+  --uui-success-border: #abefc6;
+  --uui-success-text: #067647;
+  --uui-success-dot: #17b26a;
+
+  --uui-warning-bg: #fffaeb;
+  --uui-warning-border: #fedf89;
+  --uui-warning-text: #b54708;
+  --uui-warning-dot: #f79009;
+
+  --uui-error-bg: #fdf2f3;
+  --uui-error-border: #f6c5ca;
+  --uui-error-text: #a31a27;
+  --uui-error-dot: #c72232;
+  --uui-error-solid: #c72232;
+
+  --uui-blue-bg: #f5f5f5;
+  --uui-blue-border: #e5e5e5;
+  --uui-blue-text: #171717;
+  --uui-blue-dot: #878787;
+
+  --uui-shadow-xs: 0 1px 2px rgba(23, 23, 23, 0.05);
+  --uui-shadow-sm: 0 1px 3px rgba(23, 23, 23, 0.09), 0 1px 2px -1px rgba(23, 23, 23, 0.05);
+  --uui-shadow-xl: 0 20px 24px -4px rgba(23, 23, 23, 0.1),
+    0 8px 8px -4px rgba(23, 23, 23, 0.04);
+}
+
+.dark .uui-root {
+  /* Renk Optik Brand Palette — Untitled UI Dark (Karbon #171717) */
+  --uui-bg: #171717;
+  --uui-surface: #202020;
+  --uui-surface-subtle: #1b1b1b;
+  --uui-surface-hover: #2a2a2a;
+  --uui-border: #2c2c2c;
+  --uui-border-strong: #3d3d3d;
+
+  --uui-text-primary: #f7f5f0;
+  --uui-text-secondary: #d6d3cc;
+  --uui-text-tertiary: #a3a09a;
+  --uui-text-quaternary: #878787;
+
+  --uui-brand-50: rgba(199, 34, 50, 0.16);
+  --uui-brand-100: rgba(199, 34, 50, 0.24);
+  --uui-brand-200: rgba(199, 34, 50, 0.42);
+  --uui-brand-500: #e03a4a;
+  --uui-brand-600: #c72232;
+  --uui-brand-700: #f26472;
+
+  --uui-success-bg: rgba(23, 178, 106, 0.14);
+  --uui-success-border: rgba(23, 178, 106, 0.32);
+  --uui-success-text: #75e0a7;
+  --uui-success-dot: #17b26a;
+
+  --uui-warning-bg: rgba(247, 144, 9, 0.14);
+  --uui-warning-border: rgba(247, 144, 9, 0.32);
+  --uui-warning-text: #fec84b;
+  --uui-warning-dot: #f79009;
+
+  --uui-error-bg: rgba(199, 34, 50, 0.18);
+  --uui-error-border: rgba(199, 34, 50, 0.4);
+  --uui-error-text: #f6858f;
+  --uui-error-dot: #c72232;
+  --uui-error-solid: #c72232;
+
+  --uui-blue-bg: rgba(247, 245, 240, 0.1);
+  --uui-blue-border: rgba(247, 245, 240, 0.22);
+  --uui-blue-text: #f7f5f0;
+  --uui-blue-dot: #878787;
+
+  --uui-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --uui-shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.42);
+  --uui-shadow-xl: 0 24px 48px rgba(0, 0, 0, 0.58);
+}
+
+.uui-card {
+  background-color: var(--uui-surface);
+  border: 1px solid var(--uui-border);
+  box-shadow: var(--uui-shadow-xs);
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Magic UI Animations & Primitives (Tasarım 4)                              */
+/* -------------------------------------------------------------------------- */
+@keyframes magic-border-beam {
+  100% {
+    offset-distance: 100%;
+  }
+}
+
+@keyframes magic-shimmer-slide {
+  0% {
+    transform: translateX(-120%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(220%) skewX(-18deg);
+  }
+}
+
+@keyframes magic-shiny-text {
+  0%,
+  90%,
+  100% {
+    background-position: calc(-100% - 100px) 0;
+  }
+  30%,
+  60% {
+    background-position: calc(100% + 100px) 0;
+  }
+}
+
+@keyframes magic-blur-fade {
+  0% {
+    opacity: 0;
+    filter: blur(6px);
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translateY(0px);
+  }
+}
+
+.animate-magic-blur-fade {
+  animation: magic-blur-fade 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-magic-shiny {
+  background-size: 140px 100%;
+  background-repeat: no-repeat;
+  animation: magic-shiny-text 6s infinite;
+}
+
+.animate-magic-shimmer {
+  animation: magic-shimmer-slide 2.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.magic-beam-dot {
+  offset-path: rect(0 auto auto 0 round 18px);
+  animation: magic-border-beam var(--beam-duration, 9s) linear infinite;
+}
+
+

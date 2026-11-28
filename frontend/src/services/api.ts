@@ -1,0 +1,307 @@
+import type {
+  AuditLogListResponse,
+  BarcodeLabel,
+  Branch,
+  Brand,
+  DailyBrandLedger,
+  DashboardSummary,
+  ExecutiveOverview,
+  HealthResponse,
+  MonthlyCashLedger,
+  MonthlyHistoryResponse,
+  Patient,
+  PatientDetail,
+  PrescriptionData,
+  Product,
+  PurchaseInvoice,
+  RoundingRule,
+  SalesForm,
+  Supplier,
+  TokenResponse,
+  User,
+  UserRole,
+} from "../types/erp";
+
+const API_BASE = "/api/v1";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(
+  url: string,
+  options: RequestInit = {},
+  token?: string | null
+): Promise<T> {
+  const headers = new Headers(options.headers);
+  if (!(options.body instanceof FormData) && !headers.has("Content-Type") && options.body) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  const res = await fetch(url, { ...options, headers });
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body?.detail) {
+        detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+      }
+    } catch {
+      // ignore json parse errors
+    }
+    throw new ApiError(res.status, detail);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  health: () => request<HealthResponse>("/health"),
+
+  // Branches
+  listPublicBranches: () => request<{ id: number; code: string; name: string }[]>(`${API_BASE}/auth/branches`),
+  listBranches: (token: string) => request<Branch[]>(`${API_BASE}/branches`, {}, token),
+
+  // Auth & Users
+  login: (username: string, password: string, branch_id?: number) =>
+    request<TokenResponse>(`${API_BASE}/auth/login/json`, {
+      method: "POST",
+      body: JSON.stringify({ username, password, ...(branch_id ? { branch_id } : {}) }),
+    }),
+  switchBranch: (token: string, branch_id: number) =>
+    request<TokenResponse>(
+      `${API_BASE}/auth/switch-branch`,
+      { method: "POST", body: JSON.stringify({ branch_id }) },
+      token
+    ),
+  logout: (token: string) =>
+    request<{ message: string }>(`${API_BASE}/auth/logout`, { method: "POST" }, token),
+  me: (token: string) => request<User>(`${API_BASE}/auth/me`, {}, token),
+  listUsers: (token: string) => request<User[]>(`${API_BASE}/auth/users`, {}, token),
+  createUser: (
+    token: string,
+    payload: {
+      username: string;
+      email: string;
+      full_name: string;
+      password: string;
+      role: UserRole;
+      branch_id: number;
+      allowed_branch_ids?: number[];
+    }
+  ) =>
+    request<User>(`${API_BASE}/auth/users`, { method: "POST", body: JSON.stringify(payload) }, token),
+  updateUserBranches: (token: string, userId: number, allowed_branch_ids: number[]) =>
+    request<User>(
+      `${API_BASE}/auth/users/${userId}/branches`,
+      { method: "PATCH", body: JSON.stringify({ allowed_branch_ids }) },
+      token
+    ),
+
+  // Suppliers & Brands
+  listSuppliers: (token: string) => request<Supplier[]>(`${API_BASE}/suppliers`, {}, token),
+  createSupplier: (
+    token: string,
+    payload: { vkn: string; name: string; phone?: string; email?: string; notes?: string }
+  ) =>
+    request<Supplier>(`${API_BASE}/suppliers`, { method: "POST", body: JSON.stringify(payload) }, token),
+  linkSupplierBrand: (token: string, supplierId: number, brandId: number) =>
+    request<{ message: string }>(`${API_BASE}/suppliers/${supplierId}/brands/${brandId}`, { method: "POST" }, token),
+  unlinkSupplierBrand: (token: string, supplierId: number, brandId: number) =>
+    request<{ message: string }>(`${API_BASE}/suppliers/${supplierId}/brands/${brandId}`, { method: "DELETE" }, token),
+
+  listBrands: (token: string) => request<Brand[]>(`${API_BASE}/brands`, {}, token),
+  createBrand: (
+    token: string,
+    payload: { name: string; short_code: string; profit_margin_percent: number; rounding_rule: RoundingRule }
+  ) =>
+    request<Brand>(`${API_BASE}/brands`, { method: "POST", body: JSON.stringify(payload) }, token),
+  updateBrand: (
+    token: string,
+    brandId: number,
+    payload: { profit_margin_percent?: number; rounding_rule?: RoundingRule; recalculate_product_prices?: boolean }
+  ) =>
+    request<Brand>(`${API_BASE}/brands/${brandId}`, { method: "PUT", body: JSON.stringify(payload) }, token),
+
+  // Products & Barcodes
+  listProducts: (token: string, search?: string) => {
+    const qs = search ? `?search=${encodeURIComponent(search)}` : "";
+    return request<Product[]>(`${API_BASE}/products${qs}`, {}, token);
+  },
+  getProductByBarcode: (token: string, barcode: string) =>
+    request<Product>(`${API_BASE}/products/by-barcode/${encodeURIComponent(barcode)}`, {}, token),
+  createProduct: (
+    token: string,
+    payload: {
+      brand_id: number;
+      supplier_id?: number | null;
+      model_code: string;
+      color_code?: string;
+      ekartman?: string;
+      custom_sku?: string;
+      net_cost_price: number;
+      sale_price?: number;
+      stock_quantity: number;
+    }
+  ) =>
+    request<Product>(`${API_BASE}/products`, { method: "POST", body: JSON.stringify(payload) }, token),
+  overridePrice: (token: string, productId: number, sale_price: number, reason?: string) =>
+    request<Product>(
+      `${API_BASE}/products/${productId}/price-override`,
+      { method: "POST", body: JSON.stringify({ sale_price, reason }) },
+      token
+    ),
+  getBarcodeLabel: (token: string, productId: number, labelSize: "70x10" | "80x12" = "70x10") =>
+    request<BarcodeLabel>(`${API_BASE}/products/${productId}/label?label_size=${labelSize}`, {}, token),
+
+  // EDM e-Fatura (UBL-TR)
+  listInvoices: (token: string) => request<PurchaseInvoice[]>(`${API_BASE}/invoices`, {}, token),
+  uploadInvoiceXml: (token: string, file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return request<PurchaseInvoice>(`${API_BASE}/invoices/upload-xml`, { method: "POST", body: fd }, token);
+  },
+  importSampleInvoice: (token: string) =>
+    request<PurchaseInvoice>(`${API_BASE}/invoices/import-sample`, { method: "POST" }, token),
+  approveInvoice: (
+    token: string,
+    invoiceId: number,
+    items: Array<{
+      item_id: number;
+      brand_id?: number;
+      parsed_model_code?: string;
+      parsed_color_code?: string;
+      parsed_ekartman?: string;
+      custom_sku?: string;
+      final_sale_price?: number;
+    }>
+  ) =>
+    request<PurchaseInvoice>(
+      `${API_BASE}/invoices/${invoiceId}/approve`,
+      { method: "POST", body: JSON.stringify({ items }) },
+      token
+    ),
+
+  // Patients (Hasta Takibi)
+  listPatients: (token: string, search?: string) => {
+    const qs = search ? `?search=${encodeURIComponent(search)}` : "";
+    return request<Patient[]>(`${API_BASE}/patients${qs}`, {}, token);
+  },
+  getPatient: (token: string, patientId: number) =>
+    request<PatientDetail>(`${API_BASE}/patients/${patientId}`, {}, token),
+  createPatient: (
+    token: string,
+    payload: {
+      first_name: string;
+      last_name: string;
+      phone?: string;
+      address?: string;
+      has_glasses_rx?: boolean;
+      has_lens_rx?: boolean;
+      prescription_data?: PrescriptionData | null;
+      notes?: string;
+    }
+  ) =>
+    request<Patient>(`${API_BASE}/patients`, { method: "POST", body: JSON.stringify(payload) }, token),
+  updatePatient: (
+    token: string,
+    patientId: number,
+    payload: {
+      first_name?: string;
+      last_name?: string;
+      phone?: string;
+      address?: string;
+      has_glasses_rx?: boolean;
+      has_lens_rx?: boolean;
+      prescription_data?: PrescriptionData | null;
+      notes?: string;
+    }
+  ) =>
+    request<Patient>(
+      `${API_BASE}/patients/${patientId}`,
+      { method: "PUT", body: JSON.stringify(payload) },
+      token
+    ),
+
+  // POS Sales Form
+  listSales: (token: string) => request<SalesForm[]>(`${API_BASE}/sales`, {}, token),
+  createSale: (
+    token: string,
+    payload: {
+      patient_id?: number | null;
+      customer_name: string;
+      customer_phone?: string;
+      customer_address?: string;
+      has_glasses_rx?: boolean;
+      has_lens_rx?: boolean;
+      prescription_data?: PrescriptionData | null;
+      prescription_notes?: string;
+      cash_amount: number;
+      card_amount: number;
+      items: Array<{ product_id: number; quantity: number; unit_sale_price?: number }>;
+    }
+  ) =>
+    request<SalesForm>(`${API_BASE}/sales`, { method: "POST", body: JSON.stringify(payload) }, token),
+  cancelSale: (token: string, saleId: number, reason: string) =>
+    request<SalesForm>(
+      `${API_BASE}/sales/${saleId}/cancel`,
+      { method: "POST", body: JSON.stringify({ reason }) },
+      token
+    ),
+
+  // Admin Dashboard & Cash Ledgers (Branch-scoped)
+  getDashboardSummary: (token: string, branchId?: number) => {
+    const qs = branchId ? `?branch_id=${branchId}` : "";
+    return request<DashboardSummary>(`${API_BASE}/dashboard/summary${qs}`, {}, token);
+  },
+  getDailyBrandLedger: (token: string, targetDate?: string, branchId?: number) => {
+    const params = new URLSearchParams();
+    if (targetDate) params.set("target_date", targetDate);
+    if (branchId) params.set("branch_id", String(branchId));
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return request<DailyBrandLedger>(`${API_BASE}/dashboard/daily-brand-ledger${qs}`, {}, token);
+  },
+  getMonthlyCashLedger: (
+    token: string,
+    opts?: { year?: number; month?: number; days?: number; branchId?: number }
+  ) => {
+    const params = new URLSearchParams();
+    if (opts?.year && opts?.month) {
+      params.set("year", String(opts.year));
+      params.set("month", String(opts.month));
+    } else {
+      params.set("days", String(opts?.days ?? 30));
+    }
+    if (opts?.branchId) params.set("branch_id", String(opts.branchId));
+    return request<MonthlyCashLedger>(
+      `${API_BASE}/dashboard/monthly-cash-ledger?${params.toString()}`,
+      {},
+      token
+    );
+  },
+  getMonthlyHistory: (token: string, months = 12, branchId?: number) => {
+    const params = new URLSearchParams({ months: String(months) });
+    if (branchId) params.set("branch_id", String(branchId));
+    return request<MonthlyHistoryResponse>(
+      `${API_BASE}/dashboard/monthly-history?${params.toString()}`,
+      {},
+      token
+    );
+  },
+  getExecutiveOverview: (token: string, branchId?: number) => {
+    const qs = branchId ? `?branch_id=${branchId}` : "";
+    return request<ExecutiveOverview>(`${API_BASE}/dashboard/executive-overview${qs}`, {}, token);
+  },
+
+  // Audit Logs
+  listAuditLogs: (token: string, action?: string) => {
+    const qs = action ? `?action=${encodeURIComponent(action)}&limit=100` : "?limit=100";
+    return request<AuditLogListResponse>(`${API_BASE}/audit-logs${qs}`, {}, token);
+  },
+};
