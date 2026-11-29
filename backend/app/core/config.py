@@ -1,8 +1,16 @@
+# Created by Vioniqa
 from functools import lru_cache
 from typing import List
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+DEFAULT_DEV_SECRET_KEY = "renk-optik-dev-secret-key-change-in-production-min-32-chars"
+_KNOWN_WEAK_SECRETS = {
+    DEFAULT_DEV_SECRET_KEY,
+    "change-me-in-production-renk-optik-super-secret-key",
+    "secret",
+    "changeme",
+}
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -17,18 +25,14 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
     DEBUG: bool = True
 
-    # Database: SQLite default for local dev/testing, PostgreSQL via env in production
     DATABASE_URL: str = "sqlite+aiosqlite:///./renk_optik.db"
 
-    # Security / JWT
-    SECRET_KEY: str = "renk-optik-dev-secret-key-change-in-production-min-32-chars"
+    SECRET_KEY: str = DEFAULT_DEV_SECRET_KEY
     JWT_ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 480  # 8 hours (full store shift)
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 480
 
-    # CORS
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
 
-    # EDM Bilişim SOAP/WCF API (optional; XML upload works without credentials)
     EDM_SOAP_WSDL_URL: str = ""
     EDM_USERNAME: str = ""
     EDM_PASSWORD: str = ""
@@ -41,10 +45,22 @@ class Settings(BaseSettings):
     def is_sqlite(self) -> bool:
         return self.DATABASE_URL.startswith("sqlite")
 
+    @property
+    def is_production(self) -> bool:
+        return self.ENVIRONMENT.strip().lower() == "production"
+
+    def validate_production_security(self) -> None:
+        if not self.is_production:
+            return
+        key = (self.SECRET_KEY or "").strip()
+        if len(key) < 32 or key in _KNOWN_WEAK_SECRETS:
+            raise RuntimeError(
+                "GÜVENLİK HATASI: Canlı ortamda (ENVIRONMENT=production) güçlü ve en az "
+                "32 karakterlik benzersiz bir SECRET_KEY tanımlanmalıdır."
+            )
 
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
-
 
 settings = get_settings()

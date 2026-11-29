@@ -1,10 +1,9 @@
+# Created by Vioniqa
 from enum import Enum
-
 
 class UserRole(str, Enum):
     ADMIN = "ADMIN"
     STAFF = "STAFF"
-
 
 class AuditAction(str, Enum):
     LOGIN = "LOGIN"
@@ -22,7 +21,6 @@ class AuditAction(str, Enum):
     SUPPLIER_CREATE = "SUPPLIER_CREATE"
     SUPPLIER_UPDATE = "SUPPLIER_UPDATE"
 
-
 class RoundingRule(str, Enum):
     NONE = "NONE"
     NEAREST_5 = "NEAREST_5"
@@ -30,11 +28,9 @@ class RoundingRule(str, Enum):
     CEIL_5 = "CEIL_5"
     CEIL_10 = "CEIL_10"
 
-
 class BarcodeType(str, Enum):
     EAN13 = "EAN13"
     CODE128 = "CODE128"
-
 
 class ProductCategory(str, Enum):
     SUNGLASSES = "SUNGLASSES"
@@ -43,20 +39,16 @@ class ProductCategory(str, Enum):
     CONTACT_LENS = "CONTACT_LENS"
     ACCESSORY = "ACCESSORY"
 
-
 class InvoiceStatus(str, Enum):
     DRAFT = "DRAFT"
     APPROVED = "APPROVED"
     CANCELLED = "CANCELLED"
 
-
 class SaleStatus(str, Enum):
     COMPLETED = "COMPLETED"
     CANCELLED = "CANCELLED"
 
-
 class MarketplaceSyncStatus(str, Enum):
-    """Phase 2: WooCommerce & Trendyol synchronization status."""
     NOT_SYNCED = "NOT_SYNCED"
     PENDING = "PENDING"
     SYNCED = "SYNCED"

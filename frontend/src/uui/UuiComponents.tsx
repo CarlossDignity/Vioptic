@@ -1,3 +1,4 @@
+/* Created by Vioniqa */
 import {
   useEffect,
   type ButtonHTMLAttributes,
@@ -8,9 +9,6 @@ import {
 } from "react";
 import { AlertCircle, CheckCircle2, Info, Search, X } from "lucide-react";
 
-/* -------------------------------------------------------------------------- */
-/*  Untitled UI Button                                                        */
-/* -------------------------------------------------------------------------- */
 type UuiBtnVariant =
   | "primary"
   | "secondary"

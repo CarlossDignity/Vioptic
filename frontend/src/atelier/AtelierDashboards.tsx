@@ -1,3 +1,4 @@
+/* Created by Vioniqa */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, RefreshCw, ShieldAlert } from "lucide-react";
 
@@ -7,6 +8,7 @@ import type {
   DashboardSummary,
   ExecutiveOverview,
   MonthlyCashLedger,
+  SalesForm,
 } from "../types/erp";
 import { AtelierButton, AtelierSection, AtelierUnderlineTabs } from "./AtelierUI";
 
@@ -76,6 +78,8 @@ export function AtelierExecutivePage({
   const [monthlyAtakum, setMonthlyAtakum] = useState<MonthlyCashLedger | null>(null);
   const [monthlyMeydan, setMonthlyMeydan] = useState<MonthlyCashLedger | null>(null);
   const [overview, setOverview] = useState<ExecutiveOverview | null>(null);
+  const [recentSales, setRecentSales] = useState<SalesForm[]>([]);
+  const [salesBranchFilter, setSalesBranchFilter] = useState<"all" | "1" | "2">("all");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -95,13 +99,14 @@ export function AtelierExecutivePage({
     setLoading(true);
     setError(null);
     try {
-      const [sAll, sAtakum, sMeydan, mAtakum, mMeydan, ov] = await Promise.all([
+      const [sAll, sAtakum, sMeydan, mAtakum, mMeydan, ov, salesList] = await Promise.all([
         api.getDashboardSummary(token),
         api.getDashboardSummary(token, 1),
         api.getDashboardSummary(token, 2),
         api.getMonthlyCashLedger(token, { year: selectedYear, month: selectedMonth, branchId: 1 }),
         api.getMonthlyCashLedger(token, { year: selectedYear, month: selectedMonth, branchId: 2 }),
         api.getExecutiveOverview(token),
+        api.listSales(token, { allBranches: true, limit: 30 }).catch(() => [] as SalesForm[]),
       ]);
       setAllSum(sAll);
       setAtakumSum(sAtakum);
@@ -109,6 +114,7 @@ export function AtelierExecutivePage({
       setMonthlyAtakum(mAtakum);
       setMonthlyMeydan(mMeydan);
       setOverview(ov);
+      setRecentSales(salesList);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Özet verileri alınamadı.");
     } finally {
@@ -365,10 +371,115 @@ export function AtelierExecutivePage({
         </div>
       </AtelierSection>
 
-      {/* Bottom 2-Column Editorial Grid: 02 Stok Durumu + 03 Son Gelen Hastalar */}
+      {/* 02 Şube Bazlı Son Satışlar */}
+      <AtelierSection
+        index="02"
+        title="Şube Bazlı Son Satışlar"
+        meta={`${
+          recentSales.filter((s) =>
+            salesBranchFilter === "all" ? true : String(s.branch_id) === salesBranchFilter
+          ).length
+        } satış`}
+        action={
+          <AtelierUnderlineTabs<"all" | "1" | "2">
+            value={salesBranchFilter}
+            onChange={setSalesBranchFilter}
+            options={[
+              { value: "all", label: "Tüm Şubeler" },
+              { value: "1", label: "Atakum Şube" },
+              { value: "2", label: "Meydan Şube" },
+            ]}
+          />
+        }
+      >
+        <div className="max-h-[380px] overflow-auto">
+          <table className="w-full min-w-[700px] text-[13px]">
+            <thead className="sticky top-0 z-10 border-b border-[#EFEFEF] bg-[#FAFAFA] font-mono text-[10.5px] uppercase text-[#878787] dark:border-[#262626] dark:bg-[#1E1E1E]">
+              <tr>
+                <th className="whitespace-nowrap px-5 py-2.5 text-left">Form No</th>
+                <th className="whitespace-nowrap px-4 py-2.5 text-left">Tarih / Saat</th>
+                <th className="whitespace-nowrap px-4 py-2.5 text-left">Şube</th>
+                <th className="whitespace-nowrap px-4 py-2.5 text-left">Hasta</th>
+                <th className="whitespace-nowrap px-4 py-2.5 text-left">Personel</th>
+                <th className="whitespace-nowrap px-4 py-2.5 text-right">Nakit</th>
+                <th className="whitespace-nowrap px-4 py-2.5 text-right">Kart</th>
+                <th className="whitespace-nowrap px-5 py-2.5 text-right">Toplam</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#EFEFEF] dark:divide-[#242424]">
+              {recentSales
+                .filter((s) =>
+                  salesBranchFilter === "all" ? true : String(s.branch_id) === salesBranchFilter
+                )
+                .map((s) => {
+                  const isMeydan = s.branch_id === 2;
+                  return (
+                    <tr
+                      key={s.id}
+                      className={`hover:bg-[#FAFAFA] dark:hover:bg-[#202020] ${
+                        s.status === "CANCELLED" ? "opacity-50 line-through" : ""
+                      }`}
+                    >
+                      <td className="whitespace-nowrap px-5 py-2.5 font-mono text-[12px] text-[#666666] dark:text-[#A3A3A3]">
+                        {s.form_no}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11.5px] tabular-nums text-[#878787]">
+                        {formatPatientDate(s.created_at)}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2.5">
+                        <span
+                          className={`inline-block whitespace-nowrap px-2 py-0.5 font-mono text-[10.5px] font-semibold uppercase ${
+                            isMeydan
+                              ? "bg-[#F2F2F2] text-[#292524] dark:bg-[#2A2A2A] dark:text-[#E5E5E5]"
+                              : "bg-[#F9EFEF] text-[#7D1823] dark:bg-[#331B1E] dark:text-[#F2B3BA]"
+                          }`}
+                        >
+                          {s.branch_name || (isMeydan ? "Meydan Şube" : "Atakum Şube")}
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2.5">
+                        <div className="font-medium text-[#171717] dark:text-white">
+                          {s.customer_name}
+                        </div>
+                        {s.customer_phone && (
+                          <div className="font-mono text-[11px] text-[#878787]">
+                            {s.customer_phone}
+                          </div>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2.5 text-[12.5px] text-[#666666] dark:text-[#A3A3A3]">
+                        {s.staff_name || "—"}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono tabular-nums text-[#1f7a4d] dark:text-[#34d399]">
+                        {fmtTL(s.cash_amount)}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono tabular-nums text-[#C72232] dark:text-[#f25c69]">
+                        {fmtTL(s.card_amount)}
+                      </td>
+                      <td className="whitespace-nowrap px-5 py-2.5 text-right font-mono font-bold tabular-nums text-[#171717] dark:text-white">
+                        {fmtTL(s.total_amount)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              {recentSales.filter((s) =>
+                salesBranchFilter === "all" ? true : String(s.branch_id) === salesBranchFilter
+              ).length === 0 && (
+                <tr>
+                  <td colSpan={8} className="py-10 text-center text-[13px] text-[#878787]">
+                    Bu filtreye ait satış kaydı yok.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </AtelierSection>
+
+      {/* Bottom 2-Column Editorial Grid: 03 Stok Durumu + 04 Son Gelen Hastalar */}
       <div className="grid grid-cols-1 gap-7 xl:grid-cols-12">
         <AtelierSection
-          index="02"
+          index="03"
           title="Stok Durumu"
           meta={`${overview?.total_stock_units || 0} adet`}
           className="xl:col-span-7"
@@ -441,7 +552,7 @@ export function AtelierExecutivePage({
         </AtelierSection>
 
         <AtelierSection
-          index="03"
+          index="04"
           title="Son Gelen Hastalar"
           meta={`${overview?.recent_patients.length || 0} kayıt`}
           className="xl:col-span-5"

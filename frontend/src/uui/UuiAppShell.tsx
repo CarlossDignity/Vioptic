@@ -1,3 +1,4 @@
+/* Created by Vioniqa */
 import { useState } from "react";
 import {
   Barcode,
@@ -11,6 +12,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  Palette,
   Plus,
   ShieldCheck,
   ShoppingBag,
@@ -26,6 +28,7 @@ import { BranchLedgerDashboard } from "../components/BranchLedgerDashboard";
 import { ExecutiveSummaryPage } from "../components/ExecutiveSummaryPage";
 import { OpticalPosForm } from "../components/OpticalPosForm";
 import { PatientsPage } from "../components/PatientsPage";
+import { ThemesPage } from "../components/ThemesPage";
 import type { AuditLogItem, Branch, User, UserRole } from "../types/erp";
 import {
   UuiAlert,
@@ -54,19 +57,25 @@ export type UuiActiveTab =
   | "products"
   | "suppliers_brands"
   | "audit"
-  | "users";
+  | "users"
+  | "themes"
+  | "data_admin"
+  | "marketplaces";
 
 const TAB_TITLES: Record<UuiActiveTab, string> = {
   executive_summary: "Yönetici Özeti",
   dashboard_atakum: "Kasa Defteri · Atakum Şube",
   dashboard_meydan: "Kasa Defteri · Meydan Şube",
-  pos: "Satış Formu (POS)",
+  pos: "Hızlı Satış",
   patients: "Hasta Takibi",
-  invoices: "EDM e-Fatura",
+  invoices: "Faturalar",
   products: "Stok & Barkod",
   suppliers_brands: "Marka & Tedarikçi",
   audit: "Denetim Kayıtları",
   users: "Personel Yönetimi",
+  themes: "Temalar",
+  data_admin: "Veriler",
+  marketplaces: "Pazaryerleri",
 };
 
 const AUDIT_LABELS: Record<string, string> = {
@@ -113,12 +122,12 @@ export interface UuiAppShellProps {
   onSwitchBranch: (branchId: number) => Promise<void>;
   branchSwitchBusy: boolean;
   onLogout: () => void;
-  // Audit
+
   auditLogs: AuditLogItem[];
   auditFilter: string;
   setAuditFilter: (val: string) => void;
   auditError: string | null;
-  // Users
+
   usersList: User[];
   usersError: string | null;
   createMsg: { type: "success" | "danger"; text: string } | null;
@@ -197,13 +206,16 @@ export function UuiAppShell(props: UuiAppShellProps) {
     icon: typeof BookOpenCheck;
     adminOnly?: boolean;
   }> = [
-    { id: "pos", label: "Satış Formu (POS)", icon: ShoppingBag },
+    { id: "pos", label: "Hızlı Satış", icon: ShoppingBag },
     { id: "patients", label: "Hasta Takibi", icon: UserRound },
-    { id: "invoices", label: "EDM e-Fatura", icon: FileCode2 },
+    { id: "invoices", label: "Faturalar", icon: FileCode2 },
     { id: "products", label: "Stok & Barkod", icon: Barcode },
     { id: "suppliers_brands", label: "Marka & Tedarikçi", icon: Tag },
     { id: "audit", label: "Denetim Kayıtları", icon: ShieldCheck, adminOnly: true },
     { id: "users", label: "Personel Yönetimi", icon: Users, adminOnly: true },
+    ...(isAdmin
+      ? [{ id: "themes" as UuiActiveTab, label: "Temalar", icon: Palette, adminOnly: true }]
+      : []),
   ];
 
   const filteredNav = navSearch.trim()
@@ -230,7 +242,7 @@ export function UuiAppShell(props: UuiAppShellProps) {
         />
 
         <nav className="space-y-1" aria-label="Ana menü">
-          {/* Yönetici Özeti */}
+
           <button
             type="button"
             onClick={() => selectTab("executive_summary")}
@@ -462,38 +474,6 @@ export function UuiAppShell(props: UuiAppShellProps) {
             <span className="hidden text-[13px] font-medium text-[var(--uui-text-tertiary)] xl:block">
               {todayLabel}
             </span>
-            <UuiButton
-              variant="secondary"
-              size="sm"
-              onClick={() => onSwitchDesign("apple")}
-              title="Apple HIG Tasarımı"
-            >
-              Tasarım 1
-            </UuiButton>
-            <UuiButton
-              variant="secondary"
-              size="sm"
-              onClick={() => onSwitchDesign("fiori")}
-              title="SAP Fiori Horizon (UI5 v2.29)"
-            >
-              Tasarım 3
-            </UuiButton>
-            <UuiButton
-              variant="secondary"
-              size="sm"
-              onClick={() => onSwitchDesign("magic")}
-              title="Magic UI Tasarımı"
-            >
-              Tasarım 4
-            </UuiButton>
-            <UuiButton
-              variant="primary"
-              size="sm"
-              onClick={() => onSwitchDesign("atelier")}
-              title="Atelier Swiss Editorial Tasarımı"
-            >
-              Tasarım 5
-            </UuiButton>
           </div>
         </header>
 
@@ -514,6 +494,14 @@ export function UuiAppShell(props: UuiAppShellProps) {
             {activeTab === "products" && <UuiProductsPage key={`prd-${user.branch_id}`} token={token} />}
             {activeTab === "suppliers_brands" && (
               <UuiSuppliersBrandsPage token={token} isAdmin={isAdmin} />
+            )}
+            {activeTab === "themes" && isAdmin && (
+              <ThemesPage
+                activeTheme="untitled"
+                onSelectTheme={onSwitchDesign}
+                dark={dark}
+                setTheme={setTheme}
+              />
             )}
 
             {/* Audit Logs */}

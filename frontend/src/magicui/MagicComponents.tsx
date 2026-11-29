@@ -1,3 +1,4 @@
+/* Created by Vioniqa */
 import {
   useEffect,
   useRef,
@@ -6,9 +7,6 @@ import {
   type ReactNode,
 } from "react";
 
-/* -------------------------------------------------------------------------- */
-/*  Magic UI — DotPattern (Subtle Clean SVG Background)                       */
-/* -------------------------------------------------------------------------- */
 export function DotPattern({ className = "" }: { className?: string }) {
   return (
     <svg

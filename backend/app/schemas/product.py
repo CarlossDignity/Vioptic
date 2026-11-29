@@ -1,3 +1,4 @@
+# Created by Vioniqa
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Optional
@@ -5,7 +6,6 @@ from typing import Any, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.enums import BarcodeType, MarketplaceSyncStatus, ProductCategory
-
 
 class ProductCreate(BaseModel):
     barcode: Optional[str] = Field(default=None, max_length=32)
@@ -24,7 +24,6 @@ class ProductCreate(BaseModel):
     stock_quantity: int = Field(default=1, ge=0)
     is_manual_price: bool = False
 
-    # Phase 2 E-Commerce optional attributes
     gtin: Optional[str] = None
     gender: Optional[str] = None
     frame_material: Optional[str] = None
@@ -35,10 +34,8 @@ class ProductCreate(BaseModel):
     image_urls: Optional[list[str]] = None
     marketplace_attributes: Optional[dict[str, Any]] = None
 
-
 class ProductBulkCreateRequest(BaseModel):
     items: list[ProductCreate] = Field(..., min_length=1, max_length=500)
-
 
 class ProductUpdate(BaseModel):
     custom_sku: Optional[str] = Field(default=None, max_length=64)
@@ -63,11 +60,9 @@ class ProductUpdate(BaseModel):
     lens_feature: Optional[str] = None
     description: Optional[str] = None
 
-
 class PriceOverrideRequest(BaseModel):
     sale_price: Decimal = Field(..., ge=0)
     reason: Optional[str] = Field(default=None, max_length=300)
-
 
 class ProductRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -100,7 +95,6 @@ class ProductRead(BaseModel):
     trendyol_sync_status: MarketplaceSyncStatus
     created_at: datetime
     updated_at: datetime
-
 
 class BarcodeLabelResponse(BaseModel):
     product_id: int

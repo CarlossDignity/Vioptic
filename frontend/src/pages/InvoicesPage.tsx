@@ -1,5 +1,6 @@
+/* Created by Vioniqa */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, Eye, FileCode2, Sparkles, Upload } from "lucide-react";
+import { CheckCircle2, Eye, FileCode2, Plus, RotateCcw, Trash2, Upload, X } from "lucide-react";
 
 import {
   AppleBadge,
@@ -8,10 +9,64 @@ import {
   AppleCard,
   AppleCardHeader,
   AppleEmptyState,
+  AppleFormField,
+  AppleInput,
   AppleSegmentedControl,
+  AppleSelect,
+  AppleSheet,
 } from "../components/AppleUI";
 import { api } from "../services/api";
-import type { Brand, PurchaseInvoice } from "../types/erp";
+import type { Brand, PurchaseInvoice, PurchaseInvoiceItem, RoundingRule } from "../types/erp";
+
+const BRAND_GUESS_MAP: Array<[string, string, string]> = [
+  ["RBR", "Ray-Ban", "RB"],
+  ["RB", "Ray-Ban", "RB"],
+  ["PR", "Prada", "PR"],
+  ["PS", "Prada Linea Rossa", "PS"],
+  ["DG", "Dolce & Gabbana", "DG"],
+  ["VO", "Vogue", "VO"],
+  ["AX", "Armani Exchange", "AX"],
+  ["EA", "Emporio Armani", "EA"],
+  ["AR", "Giorgio Armani", "AR"],
+  ["VE", "Versace", "VE"],
+  ["BE", "Burberry", "BE"],
+  ["BV", "Bvlgari", "BV"],
+  ["MK", "Michael Kors", "MK"],
+  ["OO", "Oakley", "OO"],
+  ["PO", "Persol", "PO"],
+  ["MU", "Miu Miu", "MU"],
+  ["TF", "Tiffany & Co.", "TF"],
+  ["GG", "Gucci", "GG"],
+  ["SL", "Saint Laurent", "SL"],
+  ["ACUVUE", "Acuvue", "ACV"],
+  ["AIR OPTIX", "Alcon", "ALC"],
+  ["BIOFINITY", "CooperVision", "CV"],
+];
+
+function guessBrandFromItem(item: PurchaseInvoiceItem): { name: string; code: string } {
+  const model = (item.parsed_model_code || "").trim().toUpperCase();
+  const seller = (item.seller_item_code || "").trim().toUpperCase().replace(/^0+/, "");
+  const raw = (item.raw_item_name || "").trim().toUpperCase();
+  for (const [pref, name, code] of BRAND_GUESS_MAP) {
+    if (model.startsWith(pref) || seller.startsWith(pref) || raw.includes(pref)) {
+      return { name, code };
+    }
+  }
+  const letters = (model || raw).replace(/[^A-Z]/g, "");
+  return {
+    name: "",
+    code: letters.slice(0, 3) || "",
+  };
+}
+
+function calcSuggestedPrice(netCost: number, marginPct: number, rounding: RoundingRule): number {
+  const raw = netCost * (1 + marginPct / 100);
+  if (rounding === "NEAREST_5") return Math.round(raw / 5) * 5;
+  if (rounding === "NEAREST_10") return Math.round(raw / 10) * 10;
+  if (rounding === "CEIL_5") return Math.ceil(raw / 5) * 5;
+  if (rounding === "CEIL_10") return Math.ceil(raw / 10) * 10;
+  return Math.round(raw * 100) / 100;
+}
 
 function fmtTL(val: string | number) {
   return Number(val || 0).toLocaleString("tr-TR", { minimumFractionDigits: 2 }) + " TL";
@@ -20,20 +75,25 @@ function fmtTL(val: string | number) {
 const CELL_INPUT =
   "rounded-[8px] border border-[var(--hig-separator-strong)] bg-[var(--hig-bg-elevated)] px-2 py-1 text-[12px] text-[var(--hig-label)] transition focus:border-[var(--hig-blue)] focus:outline-none focus:ring-[2.5px] focus:ring-[var(--hig-blue)]/20 disabled:cursor-not-allowed disabled:opacity-55";
 
-export function InvoicesPage({ token }: { token: string }) {
+export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmin?: boolean }) {
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef(0);
+  const [dragging, setDragging] = useState(false);
   const [invoices, setInvoices] = useState<PurchaseInvoice[]>([]);
   const [brands, setBrands] = useState<Brand[]>([]);
-  const [statusFilter, setStatusFilter] = useState<"ALL" | "DRAFT" | "APPROVED">("ALL");
+  const [sourceFilter, setSourceFilter] = useState<"MANUAL" | "AUTO" | "PENDING">("MANUAL");
   const [selected, setSelected] = useState<PurchaseInvoice | null>(null);
   const [edits, setEdits] = useState<
     Record<
       number,
       {
+        skip: boolean;
         brand_id: number;
         parsed_model_code: string;
         parsed_color_code: string;
         parsed_ekartman: string;
+        parsed_gender: string;
+        parsed_category: string;
         custom_sku: string;
         final_sale_price: string;
       }
@@ -43,6 +103,19 @@ export function InvoicesPage({ token }: { token: string }) {
   const [feedback, setFeedback] = useState<{ status: "success" | "danger"; text: string } | null>(
     null
   );
+
+  const [quickSupOpen, setQuickSupOpen] = useState(false);
+  const [qSupName, setQSupName] = useState("");
+  const [qSupPhone, setQSupPhone] = useState("");
+  const [qSupTaxOffice, setQSupTaxOffice] = useState("");
+  const [qSupAddress, setQSupAddress] = useState("");
+  const [quickSaving, setQuickSaving] = useState(false);
+
+  const [quickBrandItem, setQuickBrandItem] = useState<PurchaseInvoiceItem | null>(null);
+  const [qBrandName, setQBrandName] = useState("");
+  const [qBrandCode, setQBrandCode] = useState("");
+  const [qBrandMargin, setQBrandMargin] = useState("30");
+  const [qBrandRounding, setQBrandRounding] = useState<RoundingRule>("NEAREST_10");
 
   const load = useCallback(async () => {
     const [invs, brs] = await Promise.all([api.listInvoices(token), api.listBrands(token)]);
@@ -59,10 +132,13 @@ export function InvoicesPage({ token }: { token: string }) {
     const map: typeof edits = {};
     for (const item of inv.items) {
       map[item.id] = {
+        skip: false,
         brand_id: item.brand_id || 0,
         parsed_model_code: item.parsed_model_code || "",
         parsed_color_code: item.parsed_color_code || "",
         parsed_ekartman: item.parsed_ekartman || "",
+        parsed_gender: item.parsed_gender || "",
+        parsed_category: item.parsed_category || "SUNGLASSES",
         custom_sku: item.custom_sku || "",
         final_sale_price: String(item.final_sale_price),
       };
@@ -70,39 +146,237 @@ export function InvoicesPage({ token }: { token: string }) {
     setEdits(map);
   };
 
-  const handleFileUpload = async (file: File) => {
+  const handleFilesUpload = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    const xmlFiles = files.filter((f) => f.name.toLowerCase().endsWith(".xml"));
+    if (xmlFiles.length === 0) {
+      setFeedback({
+        status: "danger",
+        text: "Yalnızca .xml uzantılı UBL-TR e-Fatura dosyaları yüklenebilir.",
+      });
+      return;
+    }
+
+    setBusy(true);
+    setFeedback(null);
+    let lastUploaded: PurchaseInvoice | null = null;
+    const errors: string[] = [];
+    let successCount = 0;
+
+    try {
+      for (const file of xmlFiles) {
+        try {
+          lastUploaded = await api.uploadInvoiceXml(token, file);
+          successCount++;
+        } catch (err) {
+          errors.push(
+            `${file.name}: ${err instanceof Error ? err.message : "XML yüklenemedi."}`
+          );
+        }
+      }
+      if (successCount > 0) {
+        await load();
+        if (lastUploaded) openInvoice(lastUploaded);
+      }
+      if (errors.length > 0 && successCount > 0) {
+        setFeedback({
+          status: "danger",
+          text: `${successCount} fatura aktarıldı, ancak hatalar oluştu: ${errors.join(" | ")}`,
+        });
+      } else if (errors.length > 0) {
+        setFeedback({ status: "danger", text: errors.join(" | ") });
+      } else if (lastUploaded) {
+        setFeedback({
+          status: "success",
+          text:
+            successCount === 1
+              ? `${lastUploaded.invoice_number} aktarıldı.`
+              : `${successCount} fatura başarıyla aktarıldı.`,
+        });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDragEnter = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.dataTransfer.types.includes("Files")) return;
+    dragDepthRef.current += 1;
+    setDragging(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragging(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setDragging(false);
+    if (busy) return;
+    if (e.dataTransfer.files?.length) {
+      void handleFilesUpload(e.dataTransfer.files);
+    }
+  };
+
+  const handleDelete = async (inv: PurchaseInvoice) => {
+    if (!window.confirm(`${inv.invoice_number} numaralı faturayı silmek istediğinize emin misiniz?`)) {
+      return;
+    }
     setBusy(true);
     setFeedback(null);
     try {
-      const inv = await api.uploadInvoiceXml(token, file);
-      setFeedback({ status: "success", text: `${inv.invoice_number} aktarıldı.` });
+      await api.deleteInvoice(token, inv.id);
+      if (selected?.id === inv.id) setSelected(null);
+      setFeedback({ status: "success", text: `${inv.invoice_number} silindi.` });
       await load();
-      openInvoice(inv);
     } catch (err) {
       setFeedback({
         status: "danger",
-        text: err instanceof Error ? err.message : "XML yüklenemedi.",
+        text: err instanceof Error ? err.message : "Fatura silinemedi.",
       });
     } finally {
       setBusy(false);
     }
   };
 
-  const handleSampleImport = async () => {
-    setBusy(true);
+  const openQuickSupplier = () => {
+    if (!selected) return;
+    setQSupName(selected.supplier_name || "");
+    setQSupPhone(selected.supplier_phone || "");
+    setQSupTaxOffice(selected.supplier_tax_office || "");
+    setQSupAddress(selected.supplier_address || "");
+    setQuickSupOpen(true);
+  };
+
+  const handleQuickRegisterSupplier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selected) return;
+    setQuickSaving(true);
     setFeedback(null);
     try {
-      const inv = await api.importSampleInvoice(token);
-      setFeedback({ status: "success", text: `${inv.invoice_number} taslak olarak aktarıldı.` });
+      const updatedSup = await api.updateSupplier(token, selected.supplier_id, {
+        name: qSupName.trim(),
+        phone: qSupPhone.trim() || undefined,
+        tax_office: qSupTaxOffice.trim() || undefined,
+        address: qSupAddress.trim() || undefined,
+        is_active: true,
+      });
+      setQuickSupOpen(false);
+      setSelected((prev) =>
+        prev
+          ? {
+              ...prev,
+              supplier_name: updatedSup.name,
+              supplier_phone: updatedSup.phone,
+              supplier_tax_office: updatedSup.tax_office,
+              supplier_address: updatedSup.address,
+              supplier_is_registered: true,
+            }
+          : prev
+      );
+      setFeedback({ status: "success", text: `${updatedSup.name} tedarikçi olarak kaydedildi.` });
       await load();
-      openInvoice(inv);
     } catch (err) {
       setFeedback({
         status: "danger",
-        text: err instanceof Error ? err.message : "Örnek fatura yüklenemedi.",
+        text: err instanceof Error ? err.message : "Tedarikçi kaydedilemedi.",
       });
     } finally {
-      setBusy(false);
+      setQuickSaving(false);
+    }
+  };
+
+  const openQuickBrand = (item: PurchaseInvoiceItem) => {
+    const guess = guessBrandFromItem(item);
+    setQuickBrandItem(item);
+    setQBrandName(guess.name);
+    setQBrandCode(guess.code);
+    setQBrandMargin("30");
+    setQBrandRounding("NEAREST_10");
+  };
+
+  const handleQuickCreateBrand = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickBrandItem) return;
+    setQuickSaving(true);
+    setFeedback(null);
+    try {
+      const created = await api.createBrand(token, {
+        name: qBrandName.trim(),
+        short_code: qBrandCode.trim().toUpperCase(),
+        profit_margin_percent: Number(qBrandMargin),
+        rounding_rule: qBrandRounding,
+      });
+      const brs = await api.listBrands(token);
+      setBrands(brs);
+
+      const createdCode = created.short_code.toUpperCase();
+      const createdName = created.name.toUpperCase();
+      if (selected) {
+        setEdits((prev) => {
+          const next = { ...prev };
+          for (const row of selected.items) {
+            const cur = next[row.id];
+            const isTarget = row.id === quickBrandItem.id;
+            const guess = guessBrandFromItem(row);
+            const matchesSibling =
+              !(cur?.brand_id || row.brand_id) &&
+              (guess.code.toUpperCase() === createdCode ||
+                guess.name.toUpperCase() === createdName);
+            if (isTarget || matchesSibling) {
+              const newSalePrice = calcSuggestedPrice(
+                Number(row.net_cost_price || 0),
+                Number(created.profit_margin_percent || 0),
+                created.rounding_rule
+              );
+              next[row.id] = {
+                ...(cur || {
+                  skip: false,
+                  brand_id: 0,
+                  parsed_model_code: row.parsed_model_code || "",
+                  parsed_color_code: row.parsed_color_code || "",
+                  parsed_ekartman: row.parsed_ekartman || "",
+                  parsed_gender: row.parsed_gender || "",
+                  parsed_category: row.parsed_category || "SUNGLASSES",
+                  custom_sku: row.custom_sku || "",
+                  final_sale_price: String(row.final_sale_price),
+                }),
+                brand_id: created.id,
+                final_sale_price: String(newSalePrice),
+              };
+            }
+          }
+          return next;
+        });
+      }
+
+      setQuickBrandItem(null);
+      setFeedback({
+        status: "success",
+        text: `${created.name} [${created.short_code}] eklendi ve eşleşen satırlara uygulandı.`,
+      });
+    } catch (err) {
+      setFeedback({
+        status: "danger",
+        text: err instanceof Error ? err.message : "Marka eklenemedi.",
+      });
+    } finally {
+      setQuickSaving(false);
     }
   };
 
@@ -115,10 +389,13 @@ export function InvoicesPage({ token }: { token: string }) {
         const e = edits[item.id];
         return {
           item_id: item.id,
+          skip: Boolean(e?.skip),
           brand_id: e?.brand_id || item.brand_id || undefined,
           parsed_model_code: e?.parsed_model_code,
           parsed_color_code: e?.parsed_color_code,
           parsed_ekartman: e?.parsed_ekartman,
+          parsed_gender: e?.parsed_gender || undefined,
+          parsed_category: e?.parsed_category || undefined,
           custom_sku: e?.custom_sku || undefined,
           final_sale_price: e ? Number(e.final_sale_price) : Number(item.final_sale_price),
         };
@@ -137,13 +414,45 @@ export function InvoicesPage({ token }: { token: string }) {
     }
   };
 
+  const pendingCount = useMemo(
+    () => invoices.filter((i) => i.status === "DRAFT").length,
+    [invoices]
+  );
+
   const filteredInvoices = useMemo(() => {
-    if (statusFilter === "ALL") return invoices;
-    return invoices.filter((i) => i.status === statusFilter);
-  }, [invoices, statusFilter]);
+    if (sourceFilter === "PENDING") {
+      return invoices.filter((i) => i.status === "DRAFT");
+    }
+    if (sourceFilter === "AUTO") {
+      return invoices.filter((i) => i.source === "EDM_API" && i.status === "APPROVED");
+    }
+    return invoices.filter((i) => i.source !== "EDM_API");
+  }, [invoices, sourceFilter]);
 
   return (
-    <div className="space-y-6">
+    <div
+      className="relative space-y-6"
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {dragging && (
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px]">
+          <div className="flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-[#C72232] bg-white px-10 py-8 text-center shadow-2xl dark:bg-[#191919]">
+            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#FDF2F3] text-[#C72232] dark:bg-[#2B1719]">
+              <Upload className="h-6 w-6" />
+            </div>
+            <div className="text-[16px] font-semibold text-[#171717] dark:text-white">
+              UBL-TR XML Faturanızı Buraya Bırakın
+            </div>
+            <div className="text-[12.5px] text-[#737373]">
+              Tek veya birden fazla .xml e-Fatura dosyasını aynı anda aktarabilirsiniz
+            </div>
+          </div>
+        </div>
+      )}
+
       {feedback && (
         <AppleBanner
           status={feedback.status}
@@ -152,27 +461,25 @@ export function InvoicesPage({ token }: { token: string }) {
         />
       )}
 
-      {/* Hidden XML File Input */}
       <input
         ref={fileRef}
         type="file"
         accept=".xml"
+        multiple
         className="hidden"
         onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) handleFileUpload(f);
+          if (e.target.files?.length) void handleFilesUpload(e.target.files);
           e.target.value = "";
         }}
       />
 
-      {/* Selected Invoice Inspector */}
       {selected && (
         <AppleCard>
           <AppleCardHeader
             icon={<FileCode2 className="h-4 w-4" />}
             title={<span className="font-mono">{selected.invoice_number}</span>}
             badge={
-              <AppleBadge tone={selected.status === "APPROVED" ? "green" : "orange"} dot>
+              <AppleBadge tone={selected.status === "APPROVED" ? "green" : "orange"}>
                 {selected.status === "APPROVED" ? "Onaylandı" : "Taslak"}
               </AppleBadge>
             }
@@ -190,8 +497,18 @@ export function InvoicesPage({ token }: { token: string }) {
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
               <div className="rounded-[11px] border border-[var(--hig-separator)] bg-[var(--hig-bg)]/60 px-3.5 py-2.5 lg:col-span-2">
                 <div className="text-[11px] text-[var(--hig-label-tertiary)]">Tedarikçi</div>
-                <div className="mt-0.5 truncate text-[13px] font-semibold text-[var(--hig-label)]">
-                  {selected.supplier_name}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="mt-0.5 truncate text-[13px] font-semibold text-[var(--hig-label)]">
+                    {selected.supplier_name}
+                  </div>
+                  {selected.supplier_is_registered === false && (
+                    <>
+                      <AppleBadge tone="orange">Kayıtsız Tedarikçi</AppleBadge>
+                      <AppleButton size="xs" variant="tinted" onClick={openQuickSupplier}>
+                        <Plus className="h-3 w-3" /> Tedarikçi Olarak Ekle
+                      </AppleButton>
+                    </>
+                  )}
                 </div>
                 <div className="font-mono text-[11px] text-[var(--hig-label-secondary)]">
                   VKN {selected.supplier_vkn} · {selected.invoice_date}
@@ -224,19 +541,27 @@ export function InvoicesPage({ token }: { token: string }) {
                     <th className="pb-2.5 pr-2.5">#</th>
                     <th className="pb-2.5 pr-2.5">Satır</th>
                     <th className="pb-2.5 pr-2.5">Marka</th>
+                    <th className="pb-2.5 pr-2.5">Kategori</th>
+                    <th className="pb-2.5 pr-2.5">Cinsiyet</th>
                     <th className="pb-2.5 pr-2.5">Model / Renk / Ekartman</th>
                     <th className="pb-2.5 pr-2.5">SKU</th>
                     <th className="pb-2.5 pr-2.5">Adet</th>
                     <th className="pb-2.5 pr-2.5 text-right">Net Alış</th>
                     <th className="pb-2.5 text-right">Satış (TL)</th>
+                    {selected.status === "DRAFT" && <th className="pb-2.5 pl-2 text-right">Hariç</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--hig-separator)]">
                   {selected.items.map((item) => {
                     const e = edits[item.id];
-                    const editable = selected.status === "DRAFT";
+                    const isSkipped = Boolean(e?.skip);
+                    const editable = selected.status === "DRAFT" && !isSkipped;
+                    const missingBrand = editable && !(e?.brand_id || item.brand_id);
                     return (
-                      <tr key={item.id} className="hover:bg-[var(--hig-fill)]/40">
+                      <tr
+                        key={item.id}
+                        className={`hover:bg-[var(--hig-fill)]/40 ${isSkipped ? "opacity-45 line-through" : ""}`}
+                      >
                         <td className="py-2.5 pr-2.5 font-mono text-[var(--hig-label-tertiary)] tabular-nums">
                           {item.line_number}
                         </td>
@@ -249,22 +574,75 @@ export function InvoicesPage({ token }: { token: string }) {
                           </div>
                         </td>
                         <td className="py-2.5 pr-2.5">
+                          <div className="flex items-center gap-1">
+                            <select
+                              disabled={!editable}
+                              value={e?.brand_id || item.brand_id || ""}
+                              onChange={(ev) =>
+                                setEdits((prev) => ({
+                                  ...prev,
+                                  [item.id]: { ...prev[item.id], brand_id: Number(ev.target.value) },
+                                }))
+                              }
+                              className={`${CELL_INPUT} cursor-pointer ${
+                                missingBrand ? "!border-amber-500 !bg-amber-50/60 dark:!bg-amber-950/30" : ""
+                              }`}
+                            >
+                              <option value="">Marka Seç...</option>
+                              {brands.map((b) => (
+                                <option key={b.id} value={b.id}>
+                                  {b.short_code} - {b.name}
+                                </option>
+                              ))}
+                            </select>
+                            {editable && missingBrand && (
+                              <button
+                                type="button"
+                                onClick={() => openQuickBrand(item)}
+                                title="Yeni Marka Ekle"
+                                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[7px] border border-[#C72232]/40 bg-[#FDF2F3] px-2 text-[11px] font-semibold text-[#C72232] transition-colors hover:bg-[#C72232] hover:text-white dark:bg-[#2B1719] dark:text-[#F6858F]"
+                              >
+                                <Plus className="h-3 w-3" /> Yeni
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-2.5 pr-2.5">
                           <select
                             disabled={!editable}
-                            value={e?.brand_id || item.brand_id || ""}
+                            value={e?.parsed_category ?? item.parsed_category ?? "SUNGLASSES"}
                             onChange={(ev) =>
                               setEdits((prev) => ({
                                 ...prev,
-                                [item.id]: { ...prev[item.id], brand_id: Number(ev.target.value) },
+                                [item.id]: { ...prev[item.id], parsed_category: ev.target.value },
                               }))
                             }
                             className={`${CELL_INPUT} cursor-pointer`}
                           >
-                            {brands.map((b) => (
-                              <option key={b.id} value={b.id}>
-                                {b.short_code} - {b.name}
-                              </option>
-                            ))}
+                            <option value="SUNGLASSES">Güneş</option>
+                            <option value="OPTICAL_FRAME">Optik</option>
+                            <option value="CONTACT_LENS">Kontakt Lens</option>
+                            <option value="LENS">Cam</option>
+                            <option value="ACCESSORY">Aksesuar</option>
+                          </select>
+                        </td>
+                        <td className="py-2.5 pr-2.5">
+                          <select
+                            disabled={!editable}
+                            value={e?.parsed_gender ?? item.parsed_gender ?? ""}
+                            onChange={(ev) =>
+                              setEdits((prev) => ({
+                                ...prev,
+                                [item.id]: { ...prev[item.id], parsed_gender: ev.target.value },
+                              }))
+                            }
+                            className={`${CELL_INPUT} cursor-pointer`}
+                          >
+                            <option value="">—</option>
+                            <option value="Kadın">Kadın</option>
+                            <option value="Erkek">Erkek</option>
+                            <option value="Çocuk">Çocuk</option>
+                            <option value="Unisex">Unisex</option>
                           </select>
                         </td>
                         <td className="py-2.5 pr-2.5">
@@ -352,6 +730,27 @@ export function InvoicesPage({ token }: { token: string }) {
                             className={`${CELL_INPUT} w-24 text-right font-mono font-semibold tabular-nums`}
                           />
                         </td>
+                        {selected.status === "DRAFT" && (
+                          <td className="py-2.5 pl-2 text-right">
+                            <button
+                              type="button"
+                              title={isSkipped ? "Satırı Geri Al" : "Bu satırı stoğa alma (Hariç tut)"}
+                              onClick={() =>
+                                setEdits((prev) => ({
+                                  ...prev,
+                                  [item.id]: { ...prev[item.id], skip: !prev[item.id]?.skip },
+                                }))
+                              }
+                              className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] border transition-colors ${
+                                isSkipped
+                                  ? "border-[var(--hig-separator-strong)] text-[var(--hig-label)] hover:bg-[var(--hig-fill)]"
+                                  : "border-transparent text-[var(--hig-label-tertiary)] hover:border-red-300 hover:bg-red-50 hover:text-red-600"
+                              }`}
+                            >
+                              {isSkipped ? <RotateCcw className="h-3.5 w-3.5" /> : <X className="h-3.5 w-3.5" />}
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     );
                   })}
@@ -362,46 +761,74 @@ export function InvoicesPage({ token }: { token: string }) {
         </AppleCard>
       )}
 
-      {/* Invoices Master Table */}
       <AppleCard>
         <AppleCardHeader
           icon={<FileCode2 className="h-4 w-4" />}
-          title="e-Faturalar"
+          title="Faturalar"
           badge={<AppleBadge tone="gray" mono>{filteredInvoices.length}</AppleBadge>}
           action={
             <div className="flex flex-wrap items-center gap-2">
-              <AppleSegmentedControl<"ALL" | "DRAFT" | "APPROVED">
+              <AppleSegmentedControl<"MANUAL" | "AUTO" | "PENDING">
                 size="xs"
-                value={statusFilter}
-                onChange={setStatusFilter}
+                value={sourceFilter}
+                onChange={setSourceFilter}
                 options={[
-                  { value: "ALL", label: "Tümü" },
-                  { value: "DRAFT", label: "Taslak" },
-                  { value: "APPROVED", label: "Onaylı" },
+                  { value: "MANUAL", label: "Manuel" },
+                  { value: "AUTO", label: "Otomatik" },
+                  { value: "PENDING", label: `Onay Bekleyen (${pendingCount})` },
                 ]}
               />
-              <AppleButton
-                variant="tinted"
-                size="sm"
-                disabled={busy}
-                onClick={handleSampleImport}
-              >
-                <Sparkles className="h-3.5 w-3.5" /> Örnek Fatura
-              </AppleButton>
               <AppleButton
                 variant="filled"
                 size="sm"
                 disabled={busy}
                 onClick={() => fileRef.current?.click()}
               >
-                <Upload className="h-3.5 w-3.5" /> XML Yükle
+                <Upload className="h-3.5 w-3.5" /> XML Fatura Yükle
               </AppleButton>
             </div>
           }
         />
-        <div className="p-5">
+        <div className="space-y-4 p-5">
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => !busy && fileRef.current?.click()}
+            onKeyDown={(e) => {
+              if (!busy && (e.key === "Enter" || e.key === " ")) {
+                e.preventDefault();
+                fileRef.current?.click();
+              }
+            }}
+            className={`flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-[12px] border border-dashed px-4 py-4 text-center transition-all sm:flex-row sm:gap-3 ${
+              dragging
+                ? "border-[#C72232] bg-[#FDF2F3]/80 dark:bg-[#2B1719]/60"
+                : "border-[var(--hig-separator-strong)] bg-[var(--hig-bg)]/50 hover:border-[#C72232]/70 hover:bg-[#FDF2F3]/40 dark:hover:bg-[#2B1719]/25"
+            } ${busy ? "pointer-events-none opacity-60" : ""}`}
+          >
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#FDF2F3] text-[#C72232] dark:bg-[#2B1719]">
+              <Upload className="h-4 w-4" />
+            </div>
+            <div className="text-[12.5px] text-[var(--hig-label-secondary)]">
+              <span className="font-semibold text-[var(--hig-label)]">
+                {busy ? "XML işleniyor..." : "XML faturanızı buraya sürükleyip bırakın"}
+              </span>{" "}
+              <span className="text-[var(--hig-label-tertiary)]">
+                veya dosya seçmek için tıklayın (.xml)
+              </span>
+            </div>
+          </div>
           {filteredInvoices.length === 0 ? (
-            <AppleEmptyState icon={<FileCode2 className="h-5 w-5" />} title="Fatura bulunamadı" />
+            <AppleEmptyState
+              icon={<FileCode2 className="h-5 w-5" />}
+              title={
+                sourceFilter === "PENDING"
+                  ? "Onay bekleyen fatura yok"
+                  : sourceFilter === "MANUAL"
+                    ? "Manuel yüklenmiş fatura yok"
+                    : "EDM API üzerinden otomatik onaylanan fatura yok"
+              }
+            />
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-[13.5px]">
@@ -432,7 +859,12 @@ export function InvoicesPage({ token }: { token: string }) {
                           {inv.invoice_number}
                         </td>
                         <td className="py-3 pr-4 font-medium text-[var(--hig-label)]">
-                          {inv.supplier_name}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>{inv.supplier_name}</span>
+                            {inv.supplier_is_registered === false && (
+                              <AppleBadge tone="orange">Kayıtsız Tedarikçi</AppleBadge>
+                            )}
+                          </div>
                         </td>
                         <td className="py-3 pr-4 font-mono text-[12px] text-[var(--hig-label-secondary)] tabular-nums">
                           {inv.invoice_date}
@@ -441,7 +873,7 @@ export function InvoicesPage({ token }: { token: string }) {
                           {inv.items.length}
                         </td>
                         <td className="py-3 pr-4">
-                          <AppleBadge tone={inv.status === "APPROVED" ? "green" : "orange"} dot>
+                          <AppleBadge tone={inv.status === "APPROVED" ? "green" : "orange"}>
                             {inv.status === "APPROVED" ? "Onaylandı" : "Taslak"}
                           </AppleBadge>
                         </td>
@@ -449,13 +881,25 @@ export function InvoicesPage({ token }: { token: string }) {
                           {fmtTL(inv.total_amount)}
                         </td>
                         <td className="py-3 text-right">
-                          <AppleButton
-                            size="xs"
-                            variant={isSelected ? "filled" : "tinted"}
-                            onClick={() => openInvoice(inv)}
-                          >
-                            <Eye className="h-3.5 w-3.5" /> Aç
-                          </AppleButton>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <AppleButton
+                              size="xs"
+                              variant={isSelected ? "filled" : "tinted"}
+                              onClick={() => openInvoice(inv)}
+                            >
+                              <Eye className="h-3.5 w-3.5" /> Aç
+                            </AppleButton>
+                            {isAdmin && (
+                              <AppleButton
+                                size="xs"
+                                variant="destructive"
+                                disabled={busy}
+                                onClick={() => void handleDelete(inv)}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" /> Sil
+                              </AppleButton>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -466,6 +910,115 @@ export function InvoicesPage({ token }: { token: string }) {
           )}
         </div>
       </AppleCard>
+
+      {/* Inline Quick-Add Supplier Sheet */}
+      <AppleSheet
+        open={quickSupOpen}
+        onClose={() => setQuickSupOpen(false)}
+        title={`Tedarikçi Olarak Ekle · VKN ${selected?.supplier_vkn || ""}`}
+      >
+        <form onSubmit={handleQuickRegisterSupplier} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <AppleFormField label="Firma Ünvanı" required className="col-span-2">
+              <AppleInput
+                value={qSupName}
+                onChange={(e) => setQSupName(e.target.value)}
+                required
+              />
+            </AppleFormField>
+            <AppleFormField label="Telefon">
+              <AppleInput
+                value={qSupPhone}
+                onChange={(e) => setQSupPhone(e.target.value)}
+                placeholder="+90 212..."
+              />
+            </AppleFormField>
+            <AppleFormField label="Vergi Dairesi">
+              <AppleInput
+                value={qSupTaxOffice}
+                onChange={(e) => setQSupTaxOffice(e.target.value)}
+              />
+            </AppleFormField>
+            <AppleFormField label="Adres" className="col-span-2">
+              <AppleInput
+                value={qSupAddress}
+                onChange={(e) => setQSupAddress(e.target.value)}
+              />
+            </AppleFormField>
+          </div>
+          <div className="flex justify-end gap-2 border-t border-[var(--hig-separator)] pt-4">
+            <AppleButton variant="gray" size="sm" onClick={() => setQuickSupOpen(false)}>
+              Vazgeç
+            </AppleButton>
+            <AppleButton type="submit" variant="filled" size="sm" disabled={quickSaving}>
+              <Plus className="h-3.5 w-3.5" /> Tedarikçi Olarak Kaydet
+            </AppleButton>
+          </div>
+        </form>
+      </AppleSheet>
+
+      {/* Inline Quick-Add Brand Sheet */}
+      <AppleSheet
+        open={Boolean(quickBrandItem)}
+        onClose={() => setQuickBrandItem(null)}
+        title="Yeni Marka Ekle"
+      >
+        <form onSubmit={handleQuickCreateBrand} className="space-y-4">
+          {quickBrandItem && (
+            <div className="rounded-[8px] border border-[var(--hig-separator)] bg-[var(--hig-bg-secondary)]/60 px-3 py-2 text-[11.5px] text-[var(--hig-label-secondary)]">
+              Kaynak satır: <span className="font-mono font-semibold">{quickBrandItem.raw_item_name}</span>
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <AppleFormField label="Marka Adı" required>
+              <AppleInput
+                value={qBrandName}
+                onChange={(e) => setQBrandName(e.target.value)}
+                placeholder="Prada"
+                required
+              />
+            </AppleFormField>
+            <AppleFormField label="Kısa Kod" required>
+              <AppleInput
+                value={qBrandCode}
+                onChange={(e) => setQBrandCode(e.target.value)}
+                placeholder="PR"
+                className="font-mono uppercase"
+                required
+              />
+            </AppleFormField>
+            <AppleFormField label="Kâr Marjı (%)" required>
+              <AppleInput
+                type="number"
+                value={qBrandMargin}
+                onChange={(e) => setQBrandMargin(e.target.value)}
+                className="font-mono tabular-nums"
+                required
+              />
+            </AppleFormField>
+            <AppleFormField label="Yuvarlama">
+              <AppleSelect
+                value={qBrandRounding}
+                onChange={(e) => setQBrandRounding(e.target.value as RoundingRule)}
+              >
+                <option value="NONE">Yok</option>
+                <option value="NEAREST_5">En Yakın 5 TL</option>
+                <option value="NEAREST_10">En Yakın 10 TL</option>
+                <option value="CEIL_5">Yukarı 5 TL</option>
+                <option value="CEIL_10">Yukarı 10 TL</option>
+              </AppleSelect>
+            </AppleFormField>
+          </div>
+          <div className="flex justify-end gap-2 border-t border-[var(--hig-separator)] pt-4">
+            <AppleButton variant="gray" size="sm" onClick={() => setQuickBrandItem(null)}>
+              Vazgeç
+            </AppleButton>
+            <AppleButton type="submit" variant="filled" size="sm" disabled={quickSaving}>
+              <Plus className="h-3.5 w-3.5" /> Kaydet &amp; Satırlara Uygula
+            </AppleButton>
+          </div>
+        </form>
+      </AppleSheet>
     </div>
   );
 }

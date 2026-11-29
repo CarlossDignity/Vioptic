@@ -1,3 +1,4 @@
+/* Created by Vioniqa */
 import { useCallback, useEffect, useState } from "react";
 import {
   Barcode,
@@ -11,6 +12,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  Palette,
   Plus,
   ShieldCheck,
   ShoppingBag,
@@ -38,6 +40,7 @@ import { BranchLedgerDashboard } from "./components/BranchLedgerDashboard";
 import { ExecutiveSummaryPage } from "./components/ExecutiveSummaryPage";
 import { OpticalPosForm } from "./components/OpticalPosForm";
 import { PatientsPage } from "./components/PatientsPage";
+import { ThemesPage } from "./components/ThemesPage";
 import { InvoicesPage } from "./pages/InvoicesPage";
 import { ProductsPage } from "./pages/ProductsPage";
 import { SuppliersBrandsPage } from "./pages/SuppliersBrandsPage";
@@ -45,6 +48,7 @@ import { AtelierAppShell } from "./atelier/AtelierAppShell";
 import { FioriAppShell } from "./fiori/FioriAppShell";
 import { MagicAppShell } from "./magicui/MagicAppShell";
 import { UuiAppShell } from "./uui/UuiAppShell";
+import { canViewTab, getFirstAllowedTab } from "./utils/permissions";
 import { api, ApiError } from "./services/api";
 import type { AuditLogItem, Branch, PublicBranch, User, UserRole } from "./types/erp";
 
@@ -58,19 +62,25 @@ export type ActiveTab =
   | "products"
   | "suppliers_brands"
   | "audit"
-  | "users";
+  | "users"
+  | "themes"
+  | "data_admin"
+  | "marketplaces";
 
 const TAB_TITLES: Record<ActiveTab, string> = {
   executive_summary: "Yönetici Özeti",
   dashboard_atakum: "Kasa Defteri · Atakum Şube",
   dashboard_meydan: "Kasa Defteri · Meydan Şube",
-  pos: "Satış Formu (POS)",
+  pos: "Hızlı Satış",
   patients: "Hasta Takibi",
-  invoices: "EDM e-Fatura",
+  invoices: "Faturalar",
   products: "Stok & Barkod",
   suppliers_brands: "Marka & Tedarikçi",
   audit: "Denetim Kayıtları",
   users: "Personel Yönetimi",
+  themes: "Temalar",
+  data_admin: "Veriler",
+  marketplaces: "Pazaryerleri",
 };
 
 const AUDIT_LABELS: Record<string, string> = {
@@ -116,9 +126,9 @@ function getInitials(name: string) {
 export default function App() {
   const [design, setDesign] = useState<"apple" | "untitled" | "fiori" | "magic" | "atelier">(() => {
     const saved = localStorage.getItem("renk_optik_design");
-    return saved === "untitled" || saved === "fiori" || saved === "magic" || saved === "atelier"
+    return saved === "apple" || saved === "untitled" || saved === "fiori" || saved === "magic" || saved === "atelier"
       ? saved
-      : "apple";
+      : "atelier";
   });
   const [dark, setDark] = useState(false);
 
@@ -141,13 +151,11 @@ export default function App() {
   const [branchSwitchBusy, setBranchSwitchBusy] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>("pos");
 
-  // Login form state
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
 
-  // Admin audit & users state
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [auditFilter, setAuditFilter] = useState("");
   const [auditError, setAuditError] = useState<string | null>(null);
@@ -157,7 +165,6 @@ export default function App() {
   const [usersError, setUsersError] = useState<string | null>(null);
   const [createUserOpen, setCreateUserOpen] = useState(false);
 
-  // Create user form
   const [newUsername, setNewUsername] = useState("");
   const [newFullName, setNewFullName] = useState("");
   const [newEmail, setNewEmail] = useState("");
@@ -185,7 +192,11 @@ export default function App() {
       ]);
       setUser(me);
       setBranches(brs);
-      setActiveTab((prev) => (prev === "pos" && me.role === "ADMIN" ? "executive_summary" : prev));
+      setActiveTab((prev) => {
+        if (!canViewTab(me, prev)) return getFirstAllowedTab(me) as ActiveTab;
+        if (prev === "pos" && me.role === "ADMIN") return "executive_summary";
+        return prev;
+      });
     } catch {
       localStorage.removeItem("renk_optik_token");
       setToken(null);
@@ -241,7 +252,7 @@ export default function App() {
       localStorage.setItem("renk_optik_token", res.access_token);
       setToken(res.access_token);
       setUser(res.user);
-      setActiveTab(res.user.role === "ADMIN" ? "executive_summary" : "pos");
+      setActiveTab(getFirstAllowedTab(res.user) as ActiveTab);
       api.listBranches(res.access_token).then(setBranches).catch(() => {});
     } catch (err) {
       setLoginError(err instanceof Error ? err.message : "Giriş yapılamadı.");
@@ -258,9 +269,7 @@ export default function App() {
       localStorage.setItem("renk_optik_token", res.access_token);
       setToken(res.access_token);
       setUser(res.user);
-    } catch {
-      // ignore unauthorized branch switch
-    } finally {
+    } catch {} finally {
       setBranchSwitchBusy(false);
     }
   };
@@ -272,7 +281,7 @@ export default function App() {
       : [targetUser.branch_id];
     let next: number[];
     if (current.includes(branchId)) {
-      if (current.length <= 1) return; // keep at least 1 branch
+      if (current.length <= 1) return;
       next = current.filter((id) => id !== branchId);
     } else {
       next = [...current, branchId].sort();
@@ -457,14 +466,14 @@ export default function App() {
     {
       label: "Mağaza & Satış",
       items: [
-        { id: "pos", label: "Satış Formu (POS)", icon: ShoppingBag },
+        { id: "pos", label: "Hızlı Satış", icon: ShoppingBag },
         { id: "patients", label: "Hasta Takibi", icon: UserRound },
       ],
     },
     {
       label: "Envanter & Fatura",
       items: [
-        { id: "invoices", label: "EDM e-Fatura", icon: FileCode2 },
+        { id: "invoices", label: "Faturalar", icon: FileCode2 },
         { id: "products", label: "Stok & Barkod", icon: Barcode },
         { id: "suppliers_brands", label: "Marka & Tedarikçi", icon: Tag },
       ],
@@ -474,6 +483,9 @@ export default function App() {
       items: [
         { id: "audit", label: "Denetim Kayıtları", icon: ShieldCheck, adminOnly: true },
         { id: "users", label: "Personel Yönetimi", icon: Users, adminOnly: true },
+        ...(isAdmin
+          ? [{ id: "themes" as ActiveTab, label: "Temalar", icon: Palette, adminOnly: true }]
+          : []),
       ],
     },
   ];
@@ -733,6 +745,12 @@ export default function App() {
         setCreateUserOpen={setCreateUserOpen}
         onCreateUser={handleCreateUser}
         onToggleUserBranch={handleToggleUserBranch}
+        onUserUpdated={(updated) => {
+          setUsersList((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
+          if (user && updated.id === user.id) {
+            setUser(updated);
+          }
+        }}
       />
     );
   }
@@ -777,6 +795,12 @@ export default function App() {
         setCreateUserOpen={setCreateUserOpen}
         onCreateUser={handleCreateUser}
         onToggleUserBranch={handleToggleUserBranch}
+        onUserUpdated={(updated) => {
+          setUsersList((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
+          if (user && updated.id === user.id) {
+            setUser(updated);
+          }
+        }}
       />
     );
   }
@@ -821,6 +845,12 @@ export default function App() {
         setCreateUserOpen={setCreateUserOpen}
         onCreateUser={handleCreateUser}
         onToggleUserBranch={handleToggleUserBranch}
+        onUserUpdated={(updated) => {
+          setUsersList((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
+          if (user && updated.id === user.id) {
+            setUser(updated);
+          }
+        }}
       />
     );
   }
@@ -938,38 +968,6 @@ export default function App() {
             <span className="hidden text-[12.5px] font-medium text-[var(--hig-label-secondary)] xl:block">
               {formatTodayTr()}
             </span>
-            <AppleButton
-              variant="gray"
-              size="xs"
-              onClick={() => switchDesign("untitled")}
-              title="Untitled UI Tasarımı"
-            >
-              Tasarım 2
-            </AppleButton>
-            <AppleButton
-              variant="gray"
-              size="xs"
-              onClick={() => switchDesign("fiori")}
-              title="SAP Fiori Horizon (UI5 v2.29)"
-            >
-              Tasarım 3
-            </AppleButton>
-            <AppleButton
-              variant="gray"
-              size="xs"
-              onClick={() => switchDesign("magic")}
-              title="Magic UI Tasarımı"
-            >
-              Tasarım 4
-            </AppleButton>
-            <AppleButton
-              variant="filled"
-              size="xs"
-              onClick={() => switchDesign("atelier")}
-              title="Atelier Swiss Editorial Tasarımı"
-            >
-              Tasarım 5
-            </AppleButton>
           </div>
         </header>
 
@@ -986,10 +984,20 @@ export default function App() {
             )}
             {activeTab === "pos" && <OpticalPosForm key={`pos-${user.branch_id}`} skin="apple" token={token} />}
             {activeTab === "patients" && <PatientsPage key={`pt-${user.branch_id}`} skin="apple" token={token} />}
-            {activeTab === "invoices" && <InvoicesPage key={`inv-${user.branch_id}`} token={token} />}
+            {activeTab === "invoices" && (
+              <InvoicesPage key={`inv-${user.branch_id}`} token={token} isAdmin={isAdmin} />
+            )}
             {activeTab === "products" && <ProductsPage key={`prd-${user.branch_id}`} token={token} />}
             {activeTab === "suppliers_brands" && (
               <SuppliersBrandsPage token={token} isAdmin={isAdmin} />
+            )}
+            {activeTab === "themes" && isAdmin && (
+              <ThemesPage
+                activeTheme="apple"
+                onSelectTheme={switchDesign}
+                dark={dark}
+                setTheme={setTheme}
+              />
             )}
 
             {/* Audit Logs View */}

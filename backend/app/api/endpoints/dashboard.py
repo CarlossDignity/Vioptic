@@ -1,13 +1,14 @@
+# Created by Vioniqa
 import calendar
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
-from typing import Optional
+from typing import Annotated, Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
-from app.core.deps import AdminUser, DBSession
+from app.core.deps import DBSession, require_any_permission
 from app.models.enums import InvoiceStatus, ProductCategory, SaleStatus
 from app.models.models import (
     Brand,
@@ -17,6 +18,7 @@ from app.models.models import (
     SalesForm,
     SalesFormItem,
     Supplier,
+    User,
 )
 from app.schemas.dashboard import (
     BrandDailyLedgerRow,
@@ -32,22 +34,24 @@ from app.schemas.dashboard import (
 )
 from app.services.pricing import round_money
 
-router = APIRouter(prefix="/dashboard", tags=["Admin Dashboard & Kasa Defteri"])
+DashboardViewer = Annotated[
+    User,
+    Depends(require_any_permission(("executive_summary", "view"), ("cash_ledger", "view"))),
+]
 
+router = APIRouter(prefix="/dashboard", tags=["Admin Dashboard & Kasa Defteri"])
 
 def _day_bounds_utc(d: date) -> tuple[datetime, datetime]:
     start = datetime.combine(d, time.min, tzinfo=timezone.utc)
     end = start + timedelta(days=1)
     return start, end
 
-
 @router.get("/summary", response_model=DashboardSummaryResponse)
 async def get_dashboard_summary(
-    _admin: AdminUser,
+    _admin: DashboardViewer,
     db: DBSession,
     branch_id: Optional[int] = Query(default=None, ge=1),
 ) -> DashboardSummaryResponse:
-    """High-level KPI summary per branch or overall (ADMIN only)."""
     today = datetime.now(timezone.utc).date()
     day_start, day_end = _day_bounds_utc(today)
 
@@ -97,15 +101,13 @@ async def get_dashboard_summary(
         today_sales_count=len(today_sales),
     )
 
-
 @router.get("/daily-brand-ledger", response_model=DailyBrandLedgerResponse)
 async def get_daily_brand_ledger(
-    _admin: AdminUser,
+    _admin: DashboardViewer,
     db: DBSession,
     target_date: Optional[date] = Query(default=None),
     branch_id: Optional[int] = Query(default=None, ge=1),
 ) -> DailyBrandLedgerResponse:
-    """Günlük Marka Bazlı Kasa Defteri (ADMIN only, branch-filterable)."""
     day = target_date or datetime.now(timezone.utc).date()
     day_start, day_end = _day_bounds_utc(day)
 
@@ -172,10 +174,9 @@ async def get_daily_brand_ledger(
         grand_total=round_money(sum((r.grand_total for r in rows), Decimal("0.00"))),
     )
 
-
 @router.get("/monthly-cash-ledger", response_model=MonthlyCashLedgerResponse)
 async def get_monthly_cash_ledger(
-    _admin: AdminUser,
+    _admin: DashboardViewer,
     db: DBSession,
     year: Optional[int] = Query(default=None, ge=2020, le=2100),
     month: Optional[int] = Query(default=None, ge=1, le=12),
@@ -183,7 +184,6 @@ async def get_monthly_cash_ledger(
     end_date: Optional[date] = Query(default=None),
     branch_id: Optional[int] = Query(default=None, ge=1),
 ) -> MonthlyCashLedgerResponse:
-    """Aylık Kasa Defteri (ADMIN only, branch-filterable)."""
     if year is not None and month is not None:
         last_day_num = calendar.monthrange(year, month)[1]
         first_day = date(year, month, 1)
@@ -247,15 +247,13 @@ async def get_monthly_cash_ledger(
         grand_total=round_money(sum((r.daily_total for r in rows), Decimal("0.00"))),
     )
 
-
 @router.get("/monthly-history", response_model=MonthlyHistoryResponse)
 async def get_monthly_history(
-    _admin: AdminUser,
+    _admin: DashboardViewer,
     db: DBSession,
     months: int = Query(default=12, ge=1, le=36),
     branch_id: Optional[int] = Query(default=None, ge=1),
 ) -> MonthlyHistoryResponse:
-    """Son N takvim ayı için geçmişe dönük aylık ciro özeti (ADMIN only, branch-filterable)."""
     today = datetime.now(timezone.utc).date()
     month_keys: list[tuple[int, int]] = []
     y, m = today.year, today.month
@@ -324,14 +322,12 @@ async def get_monthly_history(
         total_transactions=sum(r.transaction_count for r in rows),
     )
 
-
 @router.get("/executive-overview", response_model=ExecutiveOverviewResponse)
 async def get_executive_overview(
-    _admin: AdminUser,
+    _admin: DashboardViewer,
     db: DBSession,
     branch_id: Optional[int] = Query(default=None, ge=1),
 ) -> ExecutiveOverviewResponse:
-    """Brand + Category (Güneş / Optik) stock breakdown and latest registered patients."""
     prod_filters = [Product.is_active.is_(True)]
     patient_filters = []
     if branch_id is not None:

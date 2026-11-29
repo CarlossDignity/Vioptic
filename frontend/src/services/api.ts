@@ -1,3 +1,4 @@
+/* Created by Vioniqa */
 import type {
   AuditLogListResponse,
   BarcodeLabel,
@@ -7,6 +8,11 @@ import type {
   DashboardSummary,
   ExecutiveOverview,
   HealthResponse,
+  MarketplaceConfig,
+  MarketplacePlatform,
+  MarketplaceSyncLog,
+  MarketplaceSyncResult,
+  MarketplaceTestResult,
   MonthlyCashLedger,
   MonthlyHistoryResponse,
   Patient,
@@ -103,18 +109,60 @@ export const api = {
       { method: "PATCH", body: JSON.stringify({ allowed_branch_ids }) },
       token
     ),
+  updateUserPermissions: (
+    token: string,
+    userId: number,
+    permissions: Record<string, Record<string, boolean>>
+  ) =>
+    request<User>(
+      `${API_BASE}/auth/users/${userId}/permissions`,
+      { method: "PATCH", body: JSON.stringify({ permissions }) },
+      token
+    ),
+  adminResetPassword: (token: string, userId: number, new_password: string) =>
+    request<{ message: string }>(
+      `${API_BASE}/auth/users/${userId}/password`,
+      { method: "PATCH", body: JSON.stringify({ new_password }) },
+      token
+    ),
+  changeOwnPassword: (token: string, current_password: string, new_password: string) =>
+    request<{ message: string }>(
+      `${API_BASE}/auth/change-password`,
+      { method: "POST", body: JSON.stringify({ current_password, new_password }) },
+      token
+    ),
 
   // Suppliers & Brands
   listSuppliers: (token: string) => request<Supplier[]>(`${API_BASE}/suppliers`, {}, token),
   createSupplier: (
     token: string,
-    payload: { vkn: string; name: string; phone?: string; email?: string; notes?: string }
+    payload: { vkn: string; name: string; phone?: string; email?: string; address?: string; notes?: string }
   ) =>
     request<Supplier>(`${API_BASE}/suppliers`, { method: "POST", body: JSON.stringify(payload) }, token),
+  updateSupplier: (
+    token: string,
+    supplierId: number,
+    payload: {
+      name?: string;
+      tax_office?: string;
+      phone?: string;
+      email?: string;
+      address?: string;
+      notes?: string;
+      is_active?: boolean;
+    }
+  ) =>
+    request<Supplier>(
+      `${API_BASE}/suppliers/${supplierId}`,
+      { method: "PUT", body: JSON.stringify(payload) },
+      token
+    ),
   linkSupplierBrand: (token: string, supplierId: number, brandId: number) =>
     request<{ message: string }>(`${API_BASE}/suppliers/${supplierId}/brands/${brandId}`, { method: "POST" }, token),
   unlinkSupplierBrand: (token: string, supplierId: number, brandId: number) =>
     request<{ message: string }>(`${API_BASE}/suppliers/${supplierId}/brands/${brandId}`, { method: "DELETE" }, token),
+  deleteSupplier: (token: string, supplierId: number) =>
+    request<{ message: string }>(`${API_BASE}/suppliers/${supplierId}`, { method: "DELETE" }, token),
 
   listBrands: (token: string) => request<Brand[]>(`${API_BASE}/brands`, {}, token),
   createBrand: (
@@ -125,9 +173,17 @@ export const api = {
   updateBrand: (
     token: string,
     brandId: number,
-    payload: { profit_margin_percent?: number; rounding_rule?: RoundingRule; recalculate_product_prices?: boolean }
+    payload: {
+      name?: string;
+      short_code?: string;
+      profit_margin_percent?: number;
+      rounding_rule?: RoundingRule;
+      recalculate_product_prices?: boolean;
+    }
   ) =>
     request<Brand>(`${API_BASE}/brands/${brandId}`, { method: "PUT", body: JSON.stringify(payload) }, token),
+  deleteBrand: (token: string, brandId: number) =>
+    request<{ message: string }>(`${API_BASE}/brands/${brandId}`, { method: "DELETE" }, token),
 
   // Products & Barcodes
   listProducts: (token: string, search?: string) => {
@@ -159,6 +215,22 @@ export const api = {
     ),
   getBarcodeLabel: (token: string, productId: number, labelSize: "70x10" | "80x12" = "70x10") =>
     request<BarcodeLabel>(`${API_BASE}/products/${productId}/label?label_size=${labelSize}`, {}, token),
+  deleteProduct: (token: string, productId: number) =>
+    request<{ message: string }>(`${API_BASE}/products/${productId}`, { method: "DELETE" }, token),
+
+  // Admin Data Management (Reset / Clear)
+  getAdminDataCounts: (token: string) =>
+    request<{
+      products: number;
+      sales: number;
+      patients: number;
+      invoices: number;
+      brands: number;
+      suppliers: number;
+      audit_logs: number;
+    }>(`${API_BASE}/admin-data/counts`, {}, token),
+  clearAdminData: (token: string, target: string) =>
+    request<{ message: string }>(`${API_BASE}/admin-data/clear/${encodeURIComponent(target)}`, { method: "POST" }, token),
 
   // EDM e-Fatura (UBL-TR)
   listInvoices: (token: string) => request<PurchaseInvoice[]>(`${API_BASE}/invoices`, {}, token),
@@ -169,15 +241,20 @@ export const api = {
   },
   importSampleInvoice: (token: string) =>
     request<PurchaseInvoice>(`${API_BASE}/invoices/import-sample`, { method: "POST" }, token),
+  deleteInvoice: (token: string, invoiceId: number) =>
+    request<{ message: string }>(`${API_BASE}/invoices/${invoiceId}`, { method: "DELETE" }, token),
   approveInvoice: (
     token: string,
     invoiceId: number,
     items: Array<{
       item_id: number;
+      skip?: boolean;
       brand_id?: number;
       parsed_model_code?: string;
       parsed_color_code?: string;
       parsed_ekartman?: string;
+      parsed_gender?: string;
+      parsed_category?: string;
       custom_sku?: string;
       final_sale_price?: number;
     }>
@@ -229,8 +306,36 @@ export const api = {
       token
     ),
 
-  // POS Sales Form
-  listSales: (token: string) => request<SalesForm[]>(`${API_BASE}/sales`, {}, token),
+  // POS Sales Form (Hızlı Satış)
+  listSales: (
+    token: string,
+    opts?: { saleDate?: string; branchId?: number; allBranches?: boolean; limit?: number }
+  ) => {
+    const params = new URLSearchParams();
+    if (opts?.saleDate) params.set("sale_date", opts.saleDate);
+    if (opts?.branchId) params.set("branch_id", String(opts.branchId));
+    if (opts?.allBranches) params.set("all_branches", "true");
+    if (opts?.limit) params.set("limit", String(opts.limit));
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return request<SalesForm[]>(`${API_BASE}/sales${qs}`, {}, token);
+  },
+  updateSale: (
+    token: string,
+    saleId: number,
+    payload: {
+      customer_name?: string;
+      customer_phone?: string;
+      customer_address?: string;
+      prescription_notes?: string;
+      cash_amount?: number;
+      card_amount?: number;
+    }
+  ) =>
+    request<SalesForm>(
+      `${API_BASE}/sales/${saleId}`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+      token
+    ),
   createSale: (
     token: string,
     payload: {
@@ -299,9 +404,48 @@ export const api = {
     return request<ExecutiveOverview>(`${API_BASE}/dashboard/executive-overview${qs}`, {}, token);
   },
 
-  // Audit Logs
   listAuditLogs: (token: string, action?: string) => {
     const qs = action ? `?action=${encodeURIComponent(action)}&limit=100` : "?limit=100";
     return request<AuditLogListResponse>(`${API_BASE}/audit-logs${qs}`, {}, token);
+  },
+
+  listMarketplaces: (token: string) =>
+    request<MarketplaceConfig[]>(`${API_BASE}/marketplaces`, {}, token),
+  updateMarketplace: (
+    token: string,
+    platform: MarketplacePlatform,
+    payload: {
+      is_enabled?: boolean;
+      auto_sync_on_stock_change?: boolean;
+      auto_create_as_draft?: boolean;
+      store_url?: string;
+      seller_id?: string;
+      api_key?: string;
+      api_secret?: string;
+      webhook_secret?: string;
+      price_markup_percent?: number;
+      sync_branch_ids?: number[];
+    }
+  ) =>
+    request<MarketplaceConfig>(
+      `${API_BASE}/marketplaces/${platform}`,
+      { method: "PUT", body: JSON.stringify(payload) },
+      token
+    ),
+  testMarketplace: (token: string, platform: MarketplacePlatform) =>
+    request<MarketplaceTestResult>(
+      `${API_BASE}/marketplaces/${platform}/test`,
+      { method: "POST" },
+      token
+    ),
+  syncMarketplace: (token: string, platform: MarketplacePlatform, dryRun = false) =>
+    request<MarketplaceSyncResult>(
+      `${API_BASE}/marketplaces/${platform}/sync${dryRun ? "?dry_run=true" : ""}`,
+      { method: "POST" },
+      token
+    ),
+  listMarketplaceLogs: (token: string, platform?: MarketplacePlatform) => {
+    const qs = platform ? `?platform=${platform}&limit=40` : "?limit=40";
+    return request<MarketplaceSyncLog[]>(`${API_BASE}/marketplaces/logs${qs}`, {}, token);
   },
 };

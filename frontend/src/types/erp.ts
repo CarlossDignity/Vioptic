@@ -1,3 +1,4 @@
+/* Created by Vioniqa */
 export type UserRole = "ADMIN" | "STAFF";
 export type RoundingRule = "NONE" | "NEAREST_5" | "NEAREST_10" | "CEIL_5" | "CEIL_10";
 export type BarcodeType = "EAN13" | "CODE128";
@@ -21,6 +22,8 @@ export interface PublicBranch {
   name: string;
 }
 
+export type UserPermissions = Record<string, Record<string, boolean>>;
+
 export interface User {
   id: number;
   username: string;
@@ -30,6 +33,7 @@ export interface User {
   branch_id: number;
   branch_name: string | null;
   allowed_branch_ids: number[];
+  permissions?: UserPermissions;
   is_active: boolean;
   last_login_at: string | null;
   created_at: string;
@@ -53,6 +57,7 @@ export interface Supplier {
   notes: string | null;
   is_active: boolean;
   brand_ids: number[];
+  last_invoice_date?: string | null;
   created_at: string;
 }
 
@@ -124,6 +129,8 @@ export interface PurchaseInvoiceItem {
   parsed_model_code: string | null;
   parsed_color_code: string | null;
   parsed_ekartman: string | null;
+  parsed_gender?: string | null;
+  parsed_category?: ProductCategory | null;
   custom_sku: string | null;
   quantity: number;
   unit_price_excl_vat: string;
@@ -144,6 +151,10 @@ export interface PurchaseInvoice {
   supplier_id: number;
   supplier_name: string | null;
   supplier_vkn: string | null;
+  supplier_phone?: string | null;
+  supplier_tax_office?: string | null;
+  supplier_address?: string | null;
+  supplier_is_registered?: boolean;
   invoice_date: string;
   currency_code: string;
   subtotal_amount: string;
@@ -356,4 +367,66 @@ export interface HealthResponse {
   store_name: string;
   version: string;
   environment: string;
+}
+
+export type MarketplacePlatform = "WOOCOMMERCE" | "TRENDYOL";
+
+export interface MarketplaceConfig {
+  platform: MarketplacePlatform;
+  is_enabled: boolean;
+  auto_sync_on_stock_change: boolean;
+  auto_create_as_draft: boolean;
+  store_url: string | null;
+  seller_id: string | null;
+  api_key_masked: string | null;
+  has_api_key: boolean;
+  has_api_secret: boolean;
+  has_webhook_secret: boolean;
+  price_markup_percent: string;
+  sync_branch_ids: number[];
+  last_test_at: string | null;
+  last_sync_at: string | null;
+  last_error: string | null;
+  is_configured: boolean;
+}
+
+export interface MarketplaceSyncLog {
+  id: number;
+  platform: string;
+  action: string;
+  status: string;
+  items_processed: number;
+  items_succeeded: number;
+  items_failed: number;
+  message: string;
+  details: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface MarketplaceTestResult {
+  platform: MarketplacePlatform;
+  ok: boolean;
+  message: string;
+  details: Record<string, unknown> | null;
+}
+
+export interface MarketplaceSyncPreviewItem {
+  sku: string;
+  barcode: string;
+  title: string;
+  stock_quantity: number;
+  base_price: number;
+  marketplace_price: number;
+  payload: Record<string, unknown>;
+}
+
+export interface MarketplaceSyncResult {
+  platform: MarketplacePlatform;
+  dry_run: boolean;
+  status: string;
+  items_processed: number;
+  items_succeeded: number;
+  items_failed: number;
+  message: string;
+  preview: MarketplaceSyncPreviewItem[];
 }

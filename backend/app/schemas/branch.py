@@ -1,7 +1,7 @@
+# Created by Vioniqa
 from typing import Optional
 
 from pydantic import BaseModel, ConfigDict
-
 
 class BranchRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)

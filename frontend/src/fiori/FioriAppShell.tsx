@@ -1,3 +1,4 @@
+/* Created by Vioniqa */
 import { useEffect, useRef, useState } from "react";
 
 import "./ui5-setup";
@@ -5,6 +6,7 @@ import { applyFioriTheme } from "./ui5-setup";
 import { FioriBranchLedgerPage, FioriExecutiveSummaryPage } from "./FioriDashboardPages";
 import { OpticalPosForm } from "../components/OpticalPosForm";
 import { PatientsPage } from "../components/PatientsPage";
+import { ThemesPage } from "../components/ThemesPage";
 import { InvoicesPage } from "../pages/InvoicesPage";
 import { ProductsPage } from "../pages/ProductsPage";
 import { SuppliersBrandsPage } from "../pages/SuppliersBrandsPage";
@@ -20,19 +22,25 @@ export type FioriActiveTab =
   | "products"
   | "suppliers_brands"
   | "audit"
-  | "users";
+  | "users"
+  | "themes"
+  | "data_admin"
+  | "marketplaces";
 
 const TAB_TITLES: Record<FioriActiveTab, string> = {
   executive_summary: "Yönetici Özeti",
   dashboard_atakum: "Kasa Defteri · Atakum Şube",
   dashboard_meydan: "Kasa Defteri · Meydan Şube",
-  pos: "Satış Formu (POS)",
+  pos: "Hızlı Satış",
   patients: "Hasta Takibi",
-  invoices: "EDM e-Fatura",
+  invoices: "Faturalar",
   products: "Stok & Barkod",
   suppliers_brands: "Marka & Tedarikçi",
   audit: "Denetim Kayıtları",
   users: "Personel Yönetimi",
+  themes: "Temalar",
+  data_admin: "Veriler",
+  marketplaces: "Pazaryerleri",
 };
 
 const AUDIT_LABELS: Record<string, string> = {
@@ -79,12 +87,12 @@ export interface FioriAppShellProps {
   onSwitchBranch: (branchId: number) => Promise<void>;
   branchSwitchBusy: boolean;
   onLogout: () => void;
-  // Audit
+
   auditLogs: AuditLogItem[];
   auditFilter: string;
   setAuditFilter: (v: string) => void;
   auditError: string | null;
-  // Users
+
   usersList: User[];
   usersError: string | null;
   createMsg: { type: "success" | "danger"; text: string } | null;
@@ -106,6 +114,7 @@ export interface FioriAppShellProps {
   setCreateUserOpen: (v: boolean) => void;
   onCreateUser: (e: React.FormEvent) => void;
   onToggleUserBranch: (targetUser: User, branchId: number) => Promise<void>;
+  onUserUpdated?: (updated: User) => void;
 }
 
 export function FioriAppShell(props: FioriAppShellProps) {
@@ -160,12 +169,10 @@ export function FioriAppShell(props: FioriAppShellProps) {
   const userBranchLabel =
     user.branch_name || (user.branch_id === 2 ? "Meydan Şube" : "Atakum Şube");
 
-  // Sync official SAP Horizon Light / Dark theme
   useEffect(() => {
     applyFioriTheme(dark);
   }, [dark]);
 
-  // Listen to ui5-side-navigation selection-change
   useEffect(() => {
     const el = sideNavRef.current;
     if (!el) return;
@@ -178,7 +185,6 @@ export function FioriAppShell(props: FioriAppShellProps) {
     return () => el.removeEventListener("selection-change", handler);
   }, [setActiveTab]);
 
-  // Listen to ui5-select branch switcher change
   useEffect(() => {
     const el = branchSelectRef.current;
     if (!el) return;
@@ -193,7 +199,6 @@ export function FioriAppShell(props: FioriAppShellProps) {
     return () => el.removeEventListener("change", handler);
   }, [onSwitchBranch, user.branch_id]);
 
-  // Sync ui5-dialog open property
   useEffect(() => {
     const dlg = dialogRef.current as (HTMLElement & { open?: boolean }) | null;
     if (dlg) {
@@ -224,7 +229,7 @@ export function FioriAppShell(props: FioriAppShellProps) {
         mode={navCollapsed ? "Collapsed" : "Expanded"}
         style={{ height: "100vh", width: "100%" }}
       >
-        {/* SAP Fiori v1.148 Horizon ShellBar */}
+
         <ui5-shellbar
           slot="header"
           primary-title="Renk Optik ERP"
@@ -267,22 +272,6 @@ export function FioriAppShell(props: FioriAppShellProps) {
             </div>
           )}
 
-          {/* Switch back to Tasarım 1 / Tasarım 2 / Tasarım 4 */}
-          <div slot="content" className="flex items-center gap-1.5">
-            <ui5-button design="Transparent" onClick={() => onSwitchDesign("apple")}>
-              Tasarım 1
-            </ui5-button>
-            <ui5-button design="Transparent" onClick={() => onSwitchDesign("untitled")}>
-              Tasarım 2
-            </ui5-button>
-            <ui5-button design="Transparent" onClick={() => onSwitchDesign("magic")}>
-              Tasarım 4
-            </ui5-button>
-            <ui5-button design="Emphasized" onClick={() => onSwitchDesign("atelier")}>
-              Tasarım 5
-            </ui5-button>
-          </div>
-
           <ui5-shellbar-item
             icon={dark ? "light-mode" : "dark-mode"}
             text={dark ? "Açık Horizon" : "Koyu Horizon"}
@@ -318,7 +307,7 @@ export function FioriAppShell(props: FioriAppShellProps) {
             />
           </ui5-side-navigation-item>
           <ui5-side-navigation-item
-            text="Satış Formu (POS)"
+            text="Hızlı Satış"
             icon="cart"
             data-key="pos"
             selected={activeTab === "pos" || undefined}
@@ -330,7 +319,7 @@ export function FioriAppShell(props: FioriAppShellProps) {
             selected={activeTab === "patients" || undefined}
           />
           <ui5-side-navigation-item
-            text="EDM e-Fatura"
+            text="Faturalar"
             icon="document-text"
             data-key="invoices"
             selected={activeTab === "invoices" || undefined}
@@ -361,6 +350,15 @@ export function FioriAppShell(props: FioriAppShellProps) {
             data-key="users"
             selected={activeTab === "users" || undefined}
           />
+          {isAdmin && (
+            <ui5-side-navigation-item
+              slot="fixedItems"
+              text="Temalar"
+              icon="palette"
+              data-key="themes"
+              selected={activeTab === "themes" || undefined}
+            />
+          )}
         </ui5-side-navigation>
 
         {/* Main Fiori Dynamic Page Canvas */}
@@ -397,6 +395,14 @@ export function FioriAppShell(props: FioriAppShellProps) {
             {activeTab === "products" && <ProductsPage key={`prd-${user.branch_id}`} token={token} />}
             {activeTab === "suppliers_brands" && (
               <SuppliersBrandsPage token={token} isAdmin={isAdmin} />
+            )}
+            {activeTab === "themes" && isAdmin && (
+              <ThemesPage
+                activeTheme="fiori"
+                onSelectTheme={onSwitchDesign}
+                dark={dark}
+                setTheme={setTheme}
+              />
             )}
 
             {/* Denetim Kayıtları (Native Fiori Card) */}

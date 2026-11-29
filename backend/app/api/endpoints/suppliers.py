@@ -1,18 +1,24 @@
-from fastapi import APIRouter, HTTPException, status
-from sqlalchemy import delete, select
+# Created by Vioniqa
+from datetime import date
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import selectinload
 
 from app.core.audit import model_to_dict, record_audit_log
-from app.core.deps import AdminUser, DBSession, StaffOrAdminUser
+from app.core.deps import AdminUser, DBSession, StaffOrAdminUser, require_permission
 from app.models.enums import AuditAction
-from app.models.models import Brand, Supplier, SupplierBrand
+from app.models.models import Brand, Product, PurchaseInvoice, Supplier, SupplierBrand, User
 from app.schemas.common import MessageResponse
 from app.schemas.supplier import SupplierCreate, SupplierRead, SupplierUpdate
 
+SupplierManager = Annotated[User, Depends(require_permission("suppliers_brands", "manage"))]
+SupplierEditor = Annotated[User, Depends(require_permission("suppliers_brands", "edit"))]
+
 router = APIRouter(prefix="/suppliers", tags=["Suppliers"])
 
-
-def _to_read(supplier: Supplier) -> SupplierRead:
+def _to_read(supplier: Supplier, last_invoice_date: date | None = None) -> SupplierRead:
     return SupplierRead(
         id=supplier.id,
         vkn=supplier.vkn,
@@ -24,9 +30,9 @@ def _to_read(supplier: Supplier) -> SupplierRead:
         notes=supplier.notes,
         is_active=supplier.is_active,
         brand_ids=[link.brand_id for link in supplier.brand_links],
+        last_invoice_date=last_invoice_date,
         created_at=supplier.created_at,
     )
-
 
 @router.get("", response_model=list[SupplierRead])
 async def list_suppliers(
@@ -36,11 +42,18 @@ async def list_suppliers(
     stmt = (
         select(Supplier)
         .options(selectinload(Supplier.brand_links))
+        .where(Supplier.is_active.is_(True))
         .order_by(Supplier.name.asc())
     )
     suppliers = (await db.execute(stmt)).scalars().all()
-    return [_to_read(s) for s in suppliers]
-
+    inv_rows = (
+        await db.execute(
+            select(PurchaseInvoice.supplier_id, func.max(PurchaseInvoice.invoice_date))
+            .group_by(PurchaseInvoice.supplier_id)
+        )
+    ).all()
+    last_date_map: dict[int, date | None] = {sid: dt for sid, dt in inv_rows}
+    return [_to_read(s, last_date_map.get(s.id)) for s in suppliers]
 
 @router.post("", response_model=SupplierRead, status_code=status.HTTP_201_CREATED)
 async def create_supplier(
@@ -92,12 +105,11 @@ async def create_supplier(
     ).scalar_one()
     return _to_read(refreshed)
 
-
 @router.put("/{supplier_id}", response_model=SupplierRead)
 async def update_supplier(
     supplier_id: int,
     payload: SupplierUpdate,
-    admin: AdminUser,
+    admin: SupplierEditor,
     db: DBSession,
 ) -> SupplierRead:
     supplier = (
@@ -134,7 +146,6 @@ async def update_supplier(
     ).scalar_one()
     return _to_read(refreshed)
 
-
 @router.post("/{supplier_id}/brands/{brand_id}", response_model=MessageResponse)
 async def link_supplier_brand(
     supplier_id: int,
@@ -142,7 +153,6 @@ async def link_supplier_brand(
     user: StaffOrAdminUser,
     db: DBSession,
 ) -> MessageResponse:
-    """Link a Supplier and Brand in the Many-to-Many SupplierBrand matrix."""
     supplier = (await db.execute(select(Supplier).where(Supplier.id == supplier_id))).scalar_one_or_none()
     brand = (await db.execute(select(Brand).where(Brand.id == brand_id))).scalar_one_or_none()
     if not supplier or not brand:
@@ -170,15 +180,13 @@ async def link_supplier_brand(
         await db.commit()
     return MessageResponse(message=f"{supplier.name} ile {brand.name} eşleştirildi.")
 
-
 @router.delete("/{supplier_id}/brands/{brand_id}", response_model=MessageResponse)
 async def unlink_supplier_brand(
     supplier_id: int,
     brand_id: int,
-    admin: AdminUser,
+    admin: SupplierManager,
     db: DBSession,
 ) -> MessageResponse:
-    """Remove a Supplier-Brand link from the matrix (ADMIN only)."""
     await db.execute(
         delete(SupplierBrand).where(
             SupplierBrand.supplier_id == supplier_id,
@@ -197,3 +205,47 @@ async def unlink_supplier_brand(
     )
     await db.commit()
     return MessageResponse(message="Tedarikçi-Marka eşleşmesi kaldırıldı.")
+
+@router.delete("/{supplier_id}", response_model=MessageResponse)
+async def delete_supplier(
+    supplier_id: int,
+    admin: AdminUser,
+    db: DBSession,
+) -> MessageResponse:
+    supplier = (await db.execute(select(Supplier).where(Supplier.id == supplier_id))).scalar_one_or_none()
+    if supplier is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tedarikçi bulunamadı.")
+
+    inv_ref = (
+        await db.execute(select(PurchaseInvoice.id).where(PurchaseInvoice.supplier_id == supplier_id))
+    ).first()
+    if inv_ref is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Bu tedarikçiye ait faturalar bulunduğu için silinemez.",
+        )
+
+    prod_ref = (
+        await db.execute(select(Product.id).where(Product.supplier_id == supplier_id))
+    ).first()
+    if prod_ref is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Bu tedarikçiye bağlı stok ürünleri bulunduğu için silinemez.",
+        )
+
+    s_name = supplier.name
+    s_vkn = supplier.vkn
+    await db.execute(delete(SupplierBrand).where(SupplierBrand.supplier_id == supplier_id))
+    await db.delete(supplier)
+    await record_audit_log(
+        db,
+        action=AuditAction.SUPPLIER_UPDATE,
+        entity_type="Supplier",
+        entity_id=supplier_id,
+        user=admin,
+        old_values={"name": s_name, "vkn": s_vkn},
+        description=f"Tedarikçi silindi (ADMIN): {s_name} (VKN: {s_vkn})",
+    )
+    await db.commit()
+    return MessageResponse(message=f"{s_name} tedarikçisi silindi.")

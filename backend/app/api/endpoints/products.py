@@ -1,15 +1,16 @@
+# Created by Vioniqa
 from decimal import Decimal
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, status
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import selectinload
 
 from app.core.audit import model_to_dict, record_audit_log
 from app.core.config import settings
-from app.core.deps import DBSession, StaffOrAdminUser
+from app.core.deps import AdminUser, DBSession, StaffOrAdminUser
 from app.models.enums import AuditAction, BarcodeType
-from app.models.models import Brand, Product, Supplier
+from app.models.models import Brand, Product, PurchaseInvoiceItem, SalesFormItem, Supplier
 from app.schemas.product import (
     BarcodeLabelResponse,
     PriceOverrideRequest,
@@ -22,7 +23,6 @@ from app.services.barcode import generate_barcode, generate_optical_label_zpl
 from app.services.pricing import calculate_suggested_sale_price, round_money
 
 router = APIRouter(prefix="/products", tags=["Products & Barcodes"])
-
 
 def _to_read(product: Product) -> ProductRead:
     return ProductRead(
@@ -56,7 +56,6 @@ def _to_read(product: Product) -> ProductRead:
         updated_at=product.updated_at,
     )
 
-
 async def _ensure_unique_barcode(
     db: DBSession,
     requested: Optional[str],
@@ -79,7 +78,6 @@ async def _ensure_unique_barcode(
         if exists is None:
             return candidate
     raise HTTPException(status_code=500, detail="Benzersiz barkod üretilemedi.")
-
 
 async def _create_single_product(
     db: DBSession,
@@ -172,7 +170,6 @@ async def _create_single_product(
     )
     return product
 
-
 @router.get("", response_model=list[ProductRead])
 async def list_products(
     user: StaffOrAdminUser,
@@ -209,14 +206,12 @@ async def list_products(
     products = (await db.execute(stmt)).scalars().all()
     return [_to_read(p) for p in products]
 
-
 @router.get("/by-barcode/{barcode}", response_model=ProductRead)
 async def get_product_by_barcode(
     barcode: str,
     user: StaffOrAdminUser,
     db: DBSession,
 ) -> ProductRead:
-    """Fast barcode scanner lookup strictly within the current user's branch."""
     code = barcode.strip()
     stmt = (
         select(Product)
@@ -238,7 +233,6 @@ async def get_product_by_barcode(
         )
     return _to_read(product)
 
-
 @router.post("", response_model=ProductRead, status_code=status.HTTP_201_CREATED)
 async def create_product(
     payload: ProductCreate,
@@ -259,7 +253,6 @@ async def create_product(
         )
     ).scalar_one()
     return _to_read(refreshed)
-
 
 @router.post("/bulk", response_model=list[ProductRead], status_code=status.HTTP_201_CREATED)
 async def bulk_create_products(
@@ -286,7 +279,6 @@ async def bulk_create_products(
         )
     ).scalars().all()
     return [_to_read(p) for p in refreshed]
-
 
 @router.put("/{product_id}", response_model=ProductRead)
 async def update_product(
@@ -354,7 +346,6 @@ async def update_product(
     ).scalar_one()
     return _to_read(refreshed)
 
-
 @router.post("/{product_id}/price-override", response_model=ProductRead)
 async def override_product_price(
     product_id: int,
@@ -419,7 +410,6 @@ async def override_product_price(
     ).scalar_one()
     return _to_read(refreshed)
 
-
 @router.get("/{product_id}/label", response_model=BarcodeLabelResponse)
 async def get_product_barcode_label(
     product_id: int,
@@ -466,3 +456,42 @@ async def get_product_barcode_label(
         label_size=label_size,
         zpl=zpl,
     )
+
+@router.delete("/{product_id}")
+async def delete_product(
+    product_id: int,
+    admin: AdminUser,
+    db: DBSession,
+) -> dict[str, str]:
+    product = (await db.execute(select(Product).where(Product.id == product_id))).scalar_one_or_none()
+    if product is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ürün bulunamadı.")
+
+    sale_ref = (
+        await db.execute(select(SalesFormItem.id).where(SalesFormItem.product_id == product_id))
+    ).first()
+    if sale_ref is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Bu ürüne ait satış kaydı bulunduğu için tekil silinemez.",
+        )
+
+    await db.execute(
+        update(PurchaseInvoiceItem)
+        .where(PurchaseInvoiceItem.product_id == product_id)
+        .values(product_id=None)
+    )
+    barcode = product.barcode
+    model_code = product.model_code
+    await db.delete(product)
+    await record_audit_log(
+        db,
+        action=AuditAction.PRODUCT_UPDATE,
+        entity_type="Product",
+        entity_id=product_id,
+        user=admin,
+        old_values={"barcode": barcode, "model_code": model_code},
+        description=f"Stok ürünü silindi (ADMIN): {model_code} ({barcode})",
+    )
+    await db.commit()
+    return {"message": f"{model_code} ({barcode}) stoktan silindi."}

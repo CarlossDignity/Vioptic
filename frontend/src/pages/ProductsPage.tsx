@@ -1,3 +1,4 @@
+/* Created by Vioniqa */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -9,6 +10,7 @@ import {
   Package,
   Plus,
   Printer,
+  Trash2,
   Wallet,
 } from "lucide-react";
 
@@ -35,7 +37,7 @@ function fmtTL(val: string | number) {
   return Number(val || 0).toLocaleString("tr-TR", { minimumFractionDigits: 2 }) + " TL";
 }
 
-export function ProductsPage({ token }: { token: string }) {
+export function ProductsPage({ token, isAdmin = false }: { token: string; isAdmin?: boolean }) {
   const [products, setProducts] = useState<Product[]>([]);
   const [brands, setBrands] = useState<Brand[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
@@ -43,7 +45,6 @@ export function ProductsPage({ token }: { token: string }) {
   const [brandFilter, setBrandFilter] = useState<string>("ALL");
   const [stockFilter, setStockFilter] = useState<"ALL" | "IN_STOCK" | "LOW">("ALL");
 
-  // Create Product Sheet
   const [createOpen, setCreateOpen] = useState(false);
   const [brandId, setBrandId] = useState<number>(0);
   const [supplierId, setSupplierId] = useState<string>("");
@@ -55,12 +56,10 @@ export function ProductsPage({ token }: { token: string }) {
   const [stockQty, setStockQty] = useState("2");
   const [createBusy, setCreateBusy] = useState(false);
 
-  // Barcode label Apple Sheet
   const [activeLabel, setActiveLabel] = useState<BarcodeLabel | null>(null);
   const [labelSize, setLabelSize] = useState<"70x10" | "80x12">("70x10");
   const [copiedZpl, setCopiedZpl] = useState(false);
 
-  // Manual Price Override Apple Sheet
   const [overrideTarget, setOverrideTarget] = useState<Product | null>(null);
   const [overridePriceVal, setOverridePriceVal] = useState("");
   const [overrideBusy, setOverrideBusy] = useState(false);
@@ -131,6 +130,23 @@ export function ProductsPage({ token }: { token: string }) {
       setMsg({ status: "danger", text: err instanceof Error ? err.message : "Fiyat güncellenemedi." });
     } finally {
       setOverrideBusy(false);
+    }
+  };
+
+  const handleDeleteProduct = async (p: Product) => {
+    if (!window.confirm(`${p.model_code} (${p.barcode}) ürününü stoktan silmek istediğinize emin misiniz?`)) {
+      return;
+    }
+    setMsg(null);
+    try {
+      await api.deleteProduct(token, p.id);
+      setMsg({ status: "success", text: `${p.model_code} stoktan silindi.` });
+      await load();
+    } catch (err) {
+      setMsg({
+        status: "danger",
+        text: err instanceof Error ? err.message : "Ürün silinemedi.",
+      });
     }
   };
 
@@ -212,12 +228,12 @@ export function ProductsPage({ token }: { token: string }) {
                 value={search}
                 onChange={setSearch}
                 placeholder="Barkod, SKU, model..."
-                className="w-52"
+                className="w-full sm:w-56"
               />
               <select
                 value={brandFilter}
                 onChange={(e) => setBrandFilter(e.target.value)}
-                className="h-8.5 cursor-pointer rounded-[10px] border border-[var(--hig-separator-strong)] bg-[var(--hig-bg-elevated)] px-2.5 text-[12.5px] text-[var(--hig-label)] focus:border-[var(--hig-blue)] focus:outline-none"
+                className="h-8.5 cursor-pointer rounded-[10px] border border-[var(--hig-separator-strong)] bg-[var(--hig-bg-elevated)] px-2.5 py-0 text-[12.5px] leading-normal text-[var(--hig-label)] focus:border-[var(--hig-blue)] focus:outline-none"
               >
                 <option value="ALL">Tüm Markalar</option>
                 {brands.map((b) => (
@@ -248,16 +264,20 @@ export function ProductsPage({ token }: { token: string }) {
             <AppleEmptyState icon={<Package className="h-5 w-5" />} title="Ürün bulunamadı" />
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-[13.5px]">
+              <table className="w-full min-w-[780px] text-[13.5px]">
                 <thead>
                   <tr className="border-b border-[var(--hig-separator)] text-left text-[11px] font-semibold tracking-[0.03em] uppercase text-[var(--hig-label-tertiary)]">
-                    <th className="pb-2.5 pr-4">Barkod / SKU</th>
-                    <th className="pb-2.5 pr-4">Marka &amp; Model</th>
-                    <th className="pb-2.5 pr-4">Özellik</th>
-                    <th className="pb-2.5 pr-4 text-right">Alış</th>
-                    <th className="pb-2.5 pr-4 text-right">Satış</th>
-                    <th className="pb-2.5 pr-4 text-center">Stok</th>
-                    <th className="pb-2.5 text-right">İşlem</th>
+                    <th className="whitespace-nowrap pb-2.5 pr-4">Barkod / SKU</th>
+                    <th className="whitespace-nowrap pb-2.5 pr-4">Marka</th>
+                    <th className="whitespace-nowrap pb-2.5 pr-4">Model</th>
+                    <th className="whitespace-nowrap pb-2.5 pr-4">Marka Kodu</th>
+                    <th className="whitespace-nowrap pb-2.5 pr-4">Kategori</th>
+                    <th className="whitespace-nowrap pb-2.5 pr-4">Cinsiyet</th>
+                    <th className="whitespace-nowrap pb-2.5 pr-4">Özellik</th>
+                    <th className="whitespace-nowrap pb-2.5 pr-4 text-right">Alış</th>
+                    <th className="whitespace-nowrap pb-2.5 pr-4 text-right">Satış</th>
+                    <th className="whitespace-nowrap pb-2.5 pr-4 text-center">Stok</th>
+                    <th className="whitespace-nowrap pb-2.5 text-right">İşlem</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--hig-separator)]">
@@ -278,21 +298,66 @@ export function ProductsPage({ token }: { token: string }) {
                             </div>
                           )}
                         </td>
-                        <td className="py-3 pr-4">
-                          <AppleBadge tone="blue" mono className="mr-2">
-                            {p.brand_short_code}
-                          </AppleBadge>
-                          <span className="font-semibold text-[var(--hig-label)]">
-                            {p.model_code}
-                          </span>
+                        <td className="py-3 pr-4 font-medium text-[var(--hig-label)]">
+                          {p.brand_name || "—"}
                         </td>
-                        <td className="py-3 pr-4 text-[12.5px] text-[var(--hig-label-secondary)]">
+                        <td className="py-3 pr-4 font-mono font-semibold text-[var(--hig-label)]">
+                          {p.model_code}
+                        </td>
+                        <td className="py-3 pr-4">
+                          <AppleBadge tone="blue" mono className="!text-[#171717] dark:!text-[#F5F5F5]">
+                            {p.brand_short_code || "—"}
+                          </AppleBadge>
+                        </td>
+                        <td className="whitespace-nowrap py-3 pr-4">
+                          <AppleBadge
+                            tone={
+                              p.category === "SUNGLASSES"
+                                ? "orange"
+                                : p.category === "OPTICAL_FRAME"
+                                  ? "indigo"
+                                  : p.category === "CONTACT_LENS" || p.category === "LENS"
+                                    ? "green"
+                                    : "gray"
+                            }
+                          >
+                            {p.category === "SUNGLASSES"
+                              ? "Güneş"
+                              : p.category === "OPTICAL_FRAME"
+                                ? "Optik"
+                                : p.category === "CONTACT_LENS"
+                                  ? "Kontakt Lens"
+                                  : p.category === "LENS"
+                                    ? "Cam"
+                                    : "Aksesuar"}
+                          </AppleBadge>
+                        </td>
+                        <td className="whitespace-nowrap py-3 pr-4">
+                          {p.gender ? (
+                            <AppleBadge
+                              tone={
+                                p.gender === "Kadın"
+                                  ? "red"
+                                  : p.gender === "Erkek"
+                                    ? "indigo"
+                                    : p.gender === "Çocuk"
+                                      ? "orange"
+                                      : "gray"
+                              }
+                            >
+                              {p.gender}
+                            </AppleBadge>
+                          ) : (
+                            <span className="text-[12px] text-[var(--hig-label-tertiary)]">—</span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap py-3 pr-4 text-[12.5px] text-[var(--hig-label-secondary)]">
                           {[p.color_code, p.ekartman].filter(Boolean).join(" · ") || "—"}
                         </td>
-                        <td className="py-3 pr-4 text-right font-mono text-[12.5px] text-[var(--hig-label-secondary)] tabular-nums">
+                        <td className="whitespace-nowrap py-3 pr-4 text-right font-mono text-[12.5px] text-[var(--hig-label-secondary)] tabular-nums">
                           {fmtTL(cost)}
                         </td>
-                        <td className="py-3 pr-4 text-right font-mono tabular-nums">
+                        <td className="whitespace-nowrap py-3 pr-4 text-right font-mono tabular-nums">
                           <div className="flex items-center justify-end gap-1.5">
                             <span className="font-semibold text-[var(--hig-label)]">
                               {fmtTL(sale)}
@@ -339,6 +404,15 @@ export function ProductsPage({ token }: { token: string }) {
                             >
                               <Barcode className="h-3.5 w-3.5" /> Etiket
                             </AppleButton>
+                            {isAdmin && (
+                              <AppleButton
+                                size="xs"
+                                variant="destructive"
+                                onClick={() => void handleDeleteProduct(p)}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </AppleButton>
+                            )}
                           </div>
                         </td>
                       </tr>

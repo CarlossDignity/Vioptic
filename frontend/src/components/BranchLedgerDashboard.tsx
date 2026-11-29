@@ -1,3 +1,4 @@
+/* Created by Vioniqa */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Calendar,
@@ -101,7 +102,6 @@ export function BranchLedgerDashboard({
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
   const now = useMemo(() => new Date(), []);
 
-  // Atakum Şube = id 1 (Soft Rosewood / Bordo), Meydan Şube = id 2 (Warm Stone / Antrasit)
   const isAtakum = branchId === 1;
   const branchName = isAtakum ? "Atakum Şube" : "Meydan Şube";
   const topAccentBorder = isAtakum ? "border-t-[#C72232]" : "border-t-[#57534E] dark:border-t-[#A8A29E]";

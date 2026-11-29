@@ -1,11 +1,7 @@
+/* Created by Vioniqa */
 import { useEffect, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { Search, X } from "lucide-react";
 
-/* -------------------------------------------------------------------------- */
-/*  Atelier Swiss Editorial Design System — Brand-New Component Set (T5)      */
-/* -------------------------------------------------------------------------- */
-
-/** Razor-sharp architectural section panel with numbered index header */
 export function AtelierSection({
   index,
   title,

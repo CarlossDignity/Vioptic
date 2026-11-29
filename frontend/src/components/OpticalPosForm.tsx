@@ -1,21 +1,30 @@
+/* Created by Vioniqa */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Barcode,
+  Calendar,
+  Camera,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   CreditCard,
   Eye,
   Minus,
+  Pencil,
   Plus,
   ReceiptText,
   RotateCcw,
   Trash2,
   UserCheck,
   Wallet,
+  X,
 } from "lucide-react";
 
 import { api } from "../services/api";
 import type { Patient, PrescriptionData, Product, SalesForm } from "../types/erp";
+import { BarcodeScannerModal } from "./BarcodeScannerModal";
+import { MiniCalendar } from "./MiniCalendar";
 import {
   V3Alert,
   V3Badge,
@@ -39,6 +48,51 @@ function fmtTL(val: string | number) {
       maximumFractionDigits: 2,
     })
   );
+}
+
+function getTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function shiftIsoDate(iso: string, deltaDays: number): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(y, (m || 1) - 1, (d || 1) + deltaDays);
+  const ny = dt.getFullYear();
+  const nm = String(dt.getMonth() + 1).padStart(2, "0");
+  const nd = String(dt.getDate()).padStart(2, "0");
+  return `${ny}-${nm}-${nd}`;
+}
+
+function fmtTrDateLabel(iso: string): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  if (!y || !m || !d) return iso;
+  try {
+    return new Intl.DateTimeFormat("tr-TR", {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    }).format(new Date(y, m - 1, d));
+  } catch {
+    return iso;
+  }
+}
+
+function fmtSaleDateTime(iso: string): string {
+  try {
+    return new Intl.DateTimeFormat("tr-TR", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
 }
 
 const EMPTY_RX: PrescriptionData = {
@@ -105,29 +159,88 @@ export function OpticalPosForm({
   // Direct inline barcode/product rows (Image 1!)
   const [rows, setRows] = useState<PosRow[]>(buildInitialRows);
   const [focusedRowKey, setFocusedRowKey] = useState<string | null>(null);
+  const [scannerRowIdx, setScannerRowIdx] = useState<number | null>(null);
 
   const [msg, setMsg] = useState<{ status: "success" | "danger"; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  // Daily date filter for Son Satışlar
+  const todayIso = useMemo(() => getTodayIso(), []);
+  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayIso());
+  const [calendarOpen, setCalendarOpen] = useState(true);
 
   // Cancel sale modal
   const [cancelTarget, setCancelTarget] = useState<SalesForm | null>(null);
   const [cancelReason, setCancelReason] = useState("Hasta iadesi");
   const [cancelBusy, setCancelBusy] = useState(false);
 
+  // Edit sale modal
+  const [editTarget, setEditTarget] = useState<SalesForm | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editPhone, setEditPhone] = useState("");
+  const [editAddress, setEditAddress] = useState("");
+  const [editCash, setEditCash] = useState("0");
+  const [editCard, setEditCard] = useState("0");
+  const [editNotes, setEditNotes] = useState("");
+  const [editBusy, setEditBusy] = useState(false);
+
+  const loadSalesForDate = useCallback(
+    async (dateStr: string) => {
+      const s = await api.listSales(token, { saleDate: dateStr, limit: 200 });
+      setSales(s);
+    },
+    [token]
+  );
+
   const load = useCallback(async () => {
     const [p, s, pts] = await Promise.all([
       api.listProducts(token),
-      api.listSales(token),
+      api.listSales(token, { saleDate: selectedDate, limit: 200 }),
       api.listPatients(token).catch(() => [] as Patient[]),
     ]);
     setProducts(p);
     setSales(s);
     setPatients(pts);
-  }, [token]);
+  }, [token, selectedDate]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  const openEditModal = (sale: SalesForm) => {
+    setEditTarget(sale);
+    setEditName(sale.customer_name);
+    setEditPhone(sale.customer_phone || "");
+    setEditAddress(sale.customer_address || "");
+    setEditCash(String(Number(sale.cash_amount || 0)));
+    setEditCard(String(Number(sale.card_amount || 0)));
+    setEditNotes(sale.prescription_notes || "");
+  };
+
+  const confirmEdit = async () => {
+    if (!editTarget || editName.trim().length < 2) return;
+    setEditBusy(true);
+    try {
+      await api.updateSale(token, editTarget.id, {
+        customer_name: editName.trim(),
+        customer_phone: editPhone.trim(),
+        customer_address: editAddress.trim(),
+        prescription_notes: editNotes.trim(),
+        cash_amount: Math.max(0, Number(editCash) || 0),
+        card_amount: Math.max(0, Number(editCard) || 0),
+      });
+      setMsg({ status: "success", text: `${editTarget.form_no} güncellendi.` });
+      setEditTarget(null);
+      await loadSalesForDate(selectedDate);
+    } catch (err) {
+      setMsg({
+        status: "danger",
+        text: err instanceof Error ? err.message : "Satış güncellenemedi.",
+      });
+    } finally {
+      setEditBusy(false);
+    }
+  };
 
   const inStockProducts = useMemo(
     () => products.filter((p) => p.stock_quantity > 0),
@@ -206,13 +319,8 @@ export function OpticalPosForm({
     setMsg(null);
   };
 
-  const handleRowBarcodeKeyDown = async (
-    e: React.KeyboardEvent<HTMLInputElement>,
-    rowIndex: number
-  ) => {
-    if (e.key !== "Enter") return;
-    e.preventDefault();
-    const code = rows[rowIndex].query.trim();
+  const lookupAndAssignBarcode = async (rowIndex: number, rawCode: string) => {
+    const code = rawCode.trim();
     if (!code) return;
 
     // 1. Try local exact barcode / SKU match first
@@ -242,9 +350,23 @@ export function OpticalPosForm({
       if (fuzzy) {
         assignProductToRow(rowIndex, fuzzy);
       } else {
+        setRows((prev) => {
+          const copy = [...prev];
+          if (copy[rowIndex]) copy[rowIndex] = { ...copy[rowIndex], query: code };
+          return copy;
+        });
         setMsg({ status: "danger", text: `'${code}' barkodu veya ürünü şubenizde bulunamadı.` });
       }
     }
+  };
+
+  const handleRowBarcodeKeyDown = async (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    rowIndex: number
+  ) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    await lookupAndAssignBarcode(rowIndex, rows[rowIndex].query);
   };
 
   const updateRowQty = (rowIndex: number, delta: number) => {
@@ -405,7 +527,7 @@ export function OpticalPosForm({
         <V3Alert skin={skin} status={msg.status} message={msg.text} onDismiss={() => setMsg(null)} />
       )}
 
-      {/* Top Mode Bar */}
+      {/* Top Mode Bar + Daily Date Navigator */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <V3Segmented<"form" | "history">
           skin={skin}
@@ -416,6 +538,49 @@ export function OpticalPosForm({
             { value: "history", label: `Son Satışlar (${sales.length})` },
           ]}
         />
+
+        {view === "history" && (
+          <div className="flex items-center gap-2">
+            {selectedDate !== todayIso && (
+              <V3Button
+                skin={skin}
+                size="xs"
+                variant="secondary"
+                onClick={() => setSelectedDate(todayIso)}
+              >
+                Bugün
+              </V3Button>
+            )}
+            <div className="inline-flex h-9 items-center border border-[#DCDCDC] bg-white dark:border-[#333333] dark:bg-[#191919]">
+              <button
+                type="button"
+                title="Önceki Gün"
+                onClick={() => setSelectedDate((d) => shiftIsoDate(d, -1))}
+                className="flex h-full w-8 cursor-pointer items-center justify-center text-[#666666] transition-colors hover:bg-[#F5F5F5] hover:text-[#171717] dark:text-[#A3A3A3] dark:hover:bg-[#242424] dark:hover:text-white"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setCalendarOpen((v) => !v)}
+                title="Takvimi Göster / Gizle"
+                className="flex h-full cursor-pointer items-center gap-2 px-3 font-mono text-[12.5px] font-medium text-[#171717] transition-colors hover:bg-[#F5F5F5] dark:text-white dark:hover:bg-[#242424]"
+              >
+                <span>{fmtTrDateLabel(selectedDate)}</span>
+                <Calendar className="h-3.5 w-3.5 text-[#525252] dark:text-[#A3A3A3]" />
+              </button>
+              <button
+                type="button"
+                title="Sonraki Gün"
+                disabled={selectedDate >= todayIso}
+                onClick={() => setSelectedDate((d) => shiftIsoDate(d, 1))}
+                className="flex h-full w-8 cursor-pointer items-center justify-center text-[#666666] transition-colors hover:bg-[#F5F5F5] hover:text-[#171717] disabled:cursor-not-allowed disabled:opacity-35 dark:text-[#A3A3A3] dark:hover:bg-[#242424] dark:hover:text-white"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {view === "form" ? (
@@ -454,7 +619,7 @@ export function OpticalPosForm({
                   )
                 }
               />
-              <div className="relative grid grid-cols-2 gap-3 p-5">
+              <div className="relative grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 sm:p-5">
                 <V3FormField skin={skin} label="Adı" required>
                   <V3Input
                     skin={skin}
@@ -465,7 +630,6 @@ export function OpticalPosForm({
                       setFirstName(e.target.value);
                       setPatientLookupOpen(true);
                     }}
-                    placeholder="Behzat"
                     required
                   />
                 </V3FormField>
@@ -479,7 +643,6 @@ export function OpticalPosForm({
                       setLastName(e.target.value);
                       setPatientLookupOpen(true);
                     }}
-                    placeholder="Başaran"
                     required
                   />
                 </V3FormField>
@@ -492,7 +655,6 @@ export function OpticalPosForm({
                       setPhone(e.target.value);
                       setPatientLookupOpen(true);
                     }}
-                    placeholder="0532 000 00 00"
                   />
                 </V3FormField>
                 <V3FormField skin={skin} label="Adres">
@@ -500,11 +662,9 @@ export function OpticalPosForm({
                     skin={skin}
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
-                    placeholder="SAMSUN"
                   />
                 </V3FormField>
 
-                {/* Returning Patient Autocomplete Dropdown */}
                 {patientLookupOpen && !selectedPatientId && matchingPatients.length > 0 && (
                   <div
                     className={`absolute top-full right-5 left-5 z-30 mt-1 overflow-hidden border ${t.borderStrong} ${t.surface} ${t.subRadius} shadow-lg`}
@@ -552,7 +712,6 @@ export function OpticalPosForm({
                           : `${t.surface} ${t.muted} ${t.border}`
                       }`}
                     >
-                      {hasGlassesRx && <Check className="h-3.5 w-3.5" />}
                       GÖZLÜK NUMARASI
                     </button>
                     <button
@@ -567,16 +726,15 @@ export function OpticalPosForm({
                           : `${t.surface} ${t.muted} ${t.border}`
                       }`}
                     >
-                      {hasLensRx && <Check className="h-3.5 w-3.5" />}
                       LENS NUMARASI
                     </button>
                   </div>
                 }
               />
 
-              <div className="p-5">
+              <div className="p-4 sm:p-5">
                 <div className={`overflow-x-auto border ${t.borderStrong} ${t.subRadius}`}>
-                  <table className="w-full text-[12px]">
+                  <table className="w-full min-w-[460px] text-[12px]">
                     <thead>
                       <tr className={`border-b ${t.borderStrong} ${t.subtle}`}>
                         <th className={`w-16 px-2.5 py-2 text-left font-semibold ${t.faint}`} />
@@ -610,7 +768,6 @@ export function OpticalPosForm({
                           <input
                             value={rx.right_far.sph}
                             onChange={(e) => updateRxCell("right_far", "sph", e.target.value)}
-                            placeholder="-1.25"
                             className={rxInputCls}
                           />
                         </td>
@@ -618,7 +775,6 @@ export function OpticalPosForm({
                           <input
                             value={rx.right_far.cyl}
                             onChange={(e) => updateRxCell("right_far", "cyl", e.target.value)}
-                            placeholder="-0.50"
                             className={rxInputCls}
                           />
                         </td>
@@ -626,7 +782,6 @@ export function OpticalPosForm({
                           <input
                             value={rx.right_far.ax}
                             onChange={(e) => updateRxCell("right_far", "ax", e.target.value)}
-                            placeholder="180"
                             className={rxInputCls}
                           />
                         </td>
@@ -634,7 +789,6 @@ export function OpticalPosForm({
                           <input
                             value={rx.left_far.sph}
                             onChange={(e) => updateRxCell("left_far", "sph", e.target.value)}
-                            placeholder="-1.50"
                             className={rxInputCls}
                           />
                         </td>
@@ -642,7 +796,6 @@ export function OpticalPosForm({
                           <input
                             value={rx.left_far.cyl}
                             onChange={(e) => updateRxCell("left_far", "cyl", e.target.value)}
-                            placeholder="-0.25"
                             className={rxInputCls}
                           />
                         </td>
@@ -650,7 +803,6 @@ export function OpticalPosForm({
                           <input
                             value={rx.left_far.ax}
                             onChange={(e) => updateRxCell("left_far", "ax", e.target.value)}
-                            placeholder="175"
                             className={rxInputCls}
                           />
                         </td>
@@ -661,7 +813,6 @@ export function OpticalPosForm({
                           <input
                             value={rx.right_near.sph}
                             onChange={(e) => updateRxCell("right_near", "sph", e.target.value)}
-                            placeholder="+1.00"
                             className={rxInputCls}
                           />
                         </td>
@@ -669,7 +820,6 @@ export function OpticalPosForm({
                           <input
                             value={rx.right_near.cyl}
                             onChange={(e) => updateRxCell("right_near", "cyl", e.target.value)}
-                            placeholder="—"
                             className={rxInputCls}
                           />
                         </td>
@@ -677,7 +827,6 @@ export function OpticalPosForm({
                           <input
                             value={rx.right_near.ax}
                             onChange={(e) => updateRxCell("right_near", "ax", e.target.value)}
-                            placeholder="—"
                             className={rxInputCls}
                           />
                         </td>
@@ -685,7 +834,6 @@ export function OpticalPosForm({
                           <input
                             value={rx.left_near.sph}
                             onChange={(e) => updateRxCell("left_near", "sph", e.target.value)}
-                            placeholder="+1.00"
                             className={rxInputCls}
                           />
                         </td>
@@ -693,7 +841,6 @@ export function OpticalPosForm({
                           <input
                             value={rx.left_near.cyl}
                             onChange={(e) => updateRxCell("left_near", "cyl", e.target.value)}
-                            placeholder="—"
                             className={rxInputCls}
                           />
                         </td>
@@ -701,7 +848,6 @@ export function OpticalPosForm({
                           <input
                             value={rx.left_near.ax}
                             onChange={(e) => updateRxCell("left_near", "ax", e.target.value)}
-                            placeholder="—"
                             className={rxInputCls}
                           />
                         </td>
@@ -718,16 +864,16 @@ export function OpticalPosForm({
             <div className="grid grid-cols-1 lg:grid-cols-12">
               {/* Left 9 cols: Line Items Table */}
               <div className={`overflow-x-auto lg:col-span-9 lg:border-r ${t.border}`}>
-                <table className="w-full text-[13px]">
+                <table className="w-full min-w-[640px] text-[13px]">
                   <thead>
                     <tr className={`border-b ${t.border} ${t.subtle}`}>
                       <th className={`w-10 px-3 py-2.5 text-center text-[11.5px] font-semibold ${t.faint}`}>
                         #
                       </th>
-                      <th className={`px-3 py-2.5 text-left text-[12px] font-semibold ${t.text}`}>
+                      <th className={`min-w-[220px] whitespace-nowrap px-3 py-2.5 text-left text-[12px] font-semibold ${t.text}`}>
                         Ürün / Marka (Barkod Okut)
                       </th>
-                      <th className={`w-28 px-2 py-2.5 text-center text-[12px] font-semibold ${t.text}`}>
+                      <th className={`w-28 whitespace-nowrap px-2 py-2.5 text-center text-[12px] font-semibold ${t.text}`}>
                         Adet
                       </th>
                       <th
@@ -804,12 +950,21 @@ export function OpticalPosForm({
                                   });
                                 }}
                                 placeholder={idx === 0 ? "Barkod okutun veya ürün yazın..." : ""}
-                                className={`h-9 w-full rounded-[8px] border pl-8 pr-2.5 text-[13px] font-medium transition focus:outline-none focus:ring-2 ${t.accentRing}/25 ${
+                                className={`h-9 w-full rounded-[8px] border pl-8 pr-9 text-[13px] font-medium transition focus:outline-none focus:ring-2 ${t.accentRing}/25 ${
                                   row.product
                                     ? `${t.accentSoft} ${t.borderStrong} ${t.text}`
                                     : `${t.surface} ${t.border} ${t.text}`
                                 }`}
                               />
+                              <button
+                                type="button"
+                                onClick={() => setScannerRowIdx(idx)}
+                                title="Kamera ile Barkod Okut"
+                                aria-label="Kamera ile Barkod Okut"
+                                className={`absolute right-1.5 flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] transition-colors hover:bg-[#F3F4F6] hover:text-[#C72232] dark:hover:bg-[#262626] ${t.muted}`}
+                              >
+                                <Camera className="h-3.5 w-3.5" />
+                              </button>
                             </div>
 
                             {/* Instant Product Suggestions right under the cell */}
@@ -995,73 +1150,204 @@ export function OpticalPosForm({
           </V3Card>
         </form>
       ) : (
-        /* Recent Sales History (Hasta) */
-        <V3Card skin={skin} className="overflow-hidden">
-          {sales.length === 0 ? (
-            <V3Empty skin={skin} icon={<ReceiptText className="h-5 w-5" />} title="Satış kaydı yok" />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-[13.5px]">
-                <thead className={`border-b ${t.border} ${t.subtle}`}>
-                  <tr className={`text-left text-[12px] font-semibold ${t.faint}`}>
-                    <th className="px-5 py-3">Form No</th>
-                    <th className="px-4 py-3">Hasta</th>
-                    <th className="px-4 py-3">Personel</th>
-                    <th className="px-4 py-3 text-right">Nakit</th>
-                    <th className="px-4 py-3 text-right">Kart</th>
-                    <th className="px-4 py-3 text-right">Toplam</th>
-                    <th className="px-4 py-3">Durum</th>
-                    <th className="px-5 py-3 text-right">İşlem</th>
-                  </tr>
-                </thead>
-                <tbody className={`divide-y ${t.border}`}>
-                  {sales.map((s) => (
-                    <tr key={s.id} className={t.hover}>
-                      <td className={`px-5 py-3 font-mono text-[12px] ${t.muted}`}>{s.form_no}</td>
-                      <td className={`px-4 py-3 font-medium ${t.text}`}>
-                        <div>{s.customer_name}</div>
-                        {s.customer_phone && (
-                          <div className={`font-mono text-[11px] ${t.faint}`}>{s.customer_phone}</div>
-                        )}
-                      </td>
-                      <td className={`px-4 py-3 text-[12.5px] ${t.muted}`}>{s.staff_name}</td>
-                      <td className={`px-4 py-3 text-right font-mono tabular-nums ${t.green}`}>
-                        {fmtTL(s.cash_amount)}
-                      </td>
-                      <td className={`px-4 py-3 text-right font-mono tabular-nums ${t.accent}`}>
-                        {fmtTL(s.card_amount)}
-                      </td>
-                      <td className={`px-4 py-3 text-right font-mono font-semibold tabular-nums ${t.text}`}>
-                        {fmtTL(s.total_amount)}
-                      </td>
-                      <td className="px-4 py-3">
-                        <V3Badge skin={skin} tone={s.status === "COMPLETED" ? "success" : "danger"} dot>
-                          {s.status === "COMPLETED" ? "Tamamlandı" : "İptal"}
-                        </V3Badge>
-                      </td>
-                      <td className="px-5 py-3 text-right">
-                        {s.status === "COMPLETED" && (
-                          <V3Button
-                            skin={skin}
-                            size="xs"
-                            variant="danger-soft"
-                            onClick={() => {
-                              setCancelTarget(s);
-                              setCancelReason("Hasta iadesi");
-                            }}
-                          >
-                            <RotateCcw className="h-3 w-3" /> İptal
-                          </V3Button>
-                        )}
-                      </td>
+        /* Recent Sales History (Günlük Satışlar + Mini Takvim) */
+        <div className="flex flex-col items-start gap-5 lg:flex-row">
+          <V3Card skin={skin} className="w-full min-w-0 flex-1 overflow-hidden">
+            {sales.length === 0 ? (
+              <V3Empty
+                skin={skin}
+                icon={<ReceiptText className="h-5 w-5" />}
+                title={`${fmtTrDateLabel(selectedDate)} tarihinde satış kaydı yok`}
+              />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[740px] text-[13.5px]">
+                  <thead className={`border-b ${t.border} ${t.subtle}`}>
+                    <tr className={`text-left text-[12px] font-semibold ${t.faint}`}>
+                      <th className="whitespace-nowrap px-4 py-3 sm:px-5">Form No</th>
+                      <th className="whitespace-nowrap px-4 py-3">Tarih / Saat</th>
+                      <th className="whitespace-nowrap px-4 py-3">Hasta</th>
+                      <th className="whitespace-nowrap px-4 py-3">Personel</th>
+                      <th className="whitespace-nowrap px-4 py-3 text-right">Nakit</th>
+                      <th className="whitespace-nowrap px-4 py-3 text-right">Kart</th>
+                      <th className="whitespace-nowrap px-4 py-3 text-right">Toplam</th>
+                      <th className="whitespace-nowrap px-4 py-3 text-right sm:px-5">İşlem</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className={`divide-y ${t.border}`}>
+                    {sales.map((s) => {
+                      const isEditing = editTarget?.id === s.id;
+                      const handleRowKeyDown = (e: React.KeyboardEvent) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void confirmEdit();
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          setEditTarget(null);
+                        }
+                      };
+
+                      return (
+                        <tr
+                          key={s.id}
+                          className={`${
+                            isEditing
+                              ? "bg-[#FDF6F6] dark:bg-[#241618]"
+                              : t.hover
+                          } ${s.status === "CANCELLED" ? "opacity-55" : ""}`}
+                        >
+                          <td className={`whitespace-nowrap px-4 py-3 font-mono text-[12px] sm:px-5 ${t.muted}`}>{s.form_no}</td>
+                          <td className={`whitespace-nowrap px-4 py-3 font-mono text-[12px] tabular-nums ${t.muted}`}>
+                            {fmtSaleDateTime(s.created_at)}
+                          </td>
+                          <td className={`px-4 py-2.5 font-medium ${t.text}`}>
+                            {isEditing ? (
+                              <div className="space-y-1">
+                                <input
+                                  value={editName}
+                                  onChange={(e) => setEditName(e.target.value)}
+                                  onKeyDown={handleRowKeyDown}
+                                  placeholder="Hasta Adı Soyadı"
+                                  autoFocus
+                                  className={`h-7.5 w-full min-w-[140px] rounded-[6px] border ${t.borderStrong} ${t.surface} px-2 text-[12.5px] font-medium ${t.text} focus:outline-none focus:ring-2 ${t.accentRing}/30`}
+                                />
+                                <input
+                                  value={editPhone}
+                                  onChange={(e) => setEditPhone(e.target.value)}
+                                  onKeyDown={handleRowKeyDown}
+                                  placeholder="Telefon"
+                                  className={`h-7 w-full min-w-[140px] rounded-[6px] border ${t.border} ${t.surface} px-2 font-mono text-[11px] ${t.muted} focus:outline-none focus:ring-2 ${t.accentRing}/30`}
+                                />
+                              </div>
+                            ) : (
+                              <>
+                                <div>{s.customer_name}</div>
+                                {s.customer_phone && (
+                                  <div className={`font-mono text-[11px] ${t.faint}`}>
+                                    {s.customer_phone}
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </td>
+                          <td className={`px-4 py-3 text-[12.5px] ${t.muted}`}>{s.staff_name}</td>
+                          <td className={`px-4 py-2.5 text-right font-mono tabular-nums ${t.green}`}>
+                            {isEditing ? (
+                              <input
+                                type="number"
+                                step="0.01"
+                                value={editCash}
+                                onChange={(e) => setEditCash(e.target.value)}
+                                onKeyDown={handleRowKeyDown}
+                                className={`h-8 w-24 rounded-[6px] border ${t.borderStrong} ${t.surface} px-2 text-right font-mono text-[12.5px] font-semibold tabular-nums ${t.green} focus:outline-none focus:ring-2 ${t.accentRing}/30`}
+                              />
+                            ) : (
+                              fmtTL(s.cash_amount)
+                            )}
+                          </td>
+                          <td className={`px-4 py-2.5 text-right font-mono tabular-nums ${t.accent}`}>
+                            {isEditing ? (
+                              <input
+                                type="number"
+                                step="0.01"
+                                value={editCard}
+                                onChange={(e) => setEditCard(e.target.value)}
+                                onKeyDown={handleRowKeyDown}
+                                className={`h-8 w-24 rounded-[6px] border ${t.borderStrong} ${t.surface} px-2 text-right font-mono text-[12.5px] font-semibold tabular-nums ${t.accent} focus:outline-none focus:ring-2 ${t.accentRing}/30`}
+                              />
+                            ) : (
+                              fmtTL(s.card_amount)
+                            )}
+                          </td>
+                          <td className={`px-4 py-3 text-right font-mono font-semibold tabular-nums ${t.text}`}>
+                            {isEditing
+                              ? fmtTL((Number(editCash) || 0) + (Number(editCard) || 0))
+                              : fmtTL(s.total_amount)}
+                          </td>
+                          <td className="px-5 py-3 text-right">
+                            {s.status === "COMPLETED" ? (
+                              isEditing ? (
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <V3Button
+                                    skin={skin}
+                                    size="xs"
+                                    variant="primary"
+                                    disabled={editBusy || editName.trim().length < 2}
+                                    onClick={() => void confirmEdit()}
+                                  >
+                                    <Check className="h-3 w-3" /> {editBusy ? "..." : "Kaydet"}
+                                  </V3Button>
+                                  <V3Button
+                                    skin={skin}
+                                    size="xs"
+                                    variant="secondary"
+                                    disabled={editBusy}
+                                    onClick={() => setEditTarget(null)}
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </V3Button>
+                                </div>
+                              ) : (
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <V3Button
+                                    skin={skin}
+                                    size="xs"
+                                    variant="secondary"
+                                    onClick={() => openEditModal(s)}
+                                  >
+                                    <Pencil className="h-3 w-3" /> Düzenle
+                                  </V3Button>
+                                  <V3Button
+                                    skin={skin}
+                                    size="xs"
+                                    variant="danger-soft"
+                                    onClick={() => {
+                                      setCancelTarget(s);
+                                      setCancelReason("Hasta iadesi");
+                                    }}
+                                  >
+                                    <RotateCcw className="h-3 w-3" /> İptal
+                                  </V3Button>
+                                </div>
+                              )
+                            ) : (
+                              <V3Badge skin={skin} tone="danger" dot>
+                                İptal
+                              </V3Badge>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </V3Card>
+
+          {calendarOpen && (
+            <div className="flex w-full shrink-0 justify-center lg:block lg:w-auto">
+              <MiniCalendar
+                selectedDate={selectedDate}
+                todayIso={todayIso}
+                onSelectDate={(iso) => setSelectedDate(iso)}
+              />
             </div>
           )}
-        </V3Card>
+        </div>
       )}
+
+      <BarcodeScannerModal
+        open={scannerRowIdx !== null}
+        onClose={() => setScannerRowIdx(null)}
+        onDetected={(code) => {
+          const targetIdx = scannerRowIdx;
+          setScannerRowIdx(null);
+          if (targetIdx !== null) {
+            void lookupAndAssignBarcode(targetIdx, code);
+          }
+        }}
+      />
 
       <V3Modal
         skin={skin}

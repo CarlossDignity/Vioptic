@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
-import { Building2, Link2, Plus, Tag } from "lucide-react";
+/* Created by Vioniqa */
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Building2, Check, Link2, MapPin, Pencil, Plus, Search, Tag, Trash2 } from "lucide-react";
 
 import {
   AppleBadge,
@@ -12,10 +13,16 @@ import {
   AppleInput,
   AppleSelect,
   AppleSheet,
-  AppleToggle,
 } from "../components/AppleUI";
 import { api } from "../services/api";
 import type { Brand, RoundingRule, Supplier } from "../types/erp";
+
+function fmtSupplyDate(iso?: string | null) {
+  if (!iso) return "—";
+  const parts = iso.split("-");
+  if (parts.length === 3) return `${parts[2]}.${parts[1]}.${parts[0]}`;
+  return iso;
+}
 
 const ROUNDING_LABELS: Record<RoundingRule, string> = {
   NONE: "Yok",
@@ -25,7 +32,19 @@ const ROUNDING_LABELS: Record<RoundingRule, string> = {
   CEIL_10: "↑10 TL",
 };
 
-export function SuppliersBrandsPage({ token, isAdmin }: { token: string; isAdmin: boolean }) {
+export function SuppliersBrandsPage({
+  token,
+  isAdmin,
+  canEdit,
+  canDelete,
+}: {
+  token: string;
+  isAdmin: boolean;
+  canEdit?: boolean;
+  canDelete?: boolean;
+}) {
+  const allowEdit = canEdit ?? isAdmin;
+  const allowDelete = canDelete ?? false;
   const [brands, setBrands] = useState<Brand[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [msg, setMsg] = useState<{ status: "success" | "danger"; text: string } | null>(null);
@@ -45,11 +64,38 @@ export function SuppliersBrandsPage({ token, isAdmin }: { token: string; isAdmin
   const [vkn, setVkn] = useState("");
   const [supName, setSupName] = useState("");
   const [supPhone, setSupPhone] = useState("");
+  const [supAddress, setSupAddress] = useState("");
+
+  // Edit Brand Sheet state
+  const [editingBrand, setEditingBrand] = useState<Brand | null>(null);
+  const [editBrandName, setEditBrandName] = useState("");
+  const [editBrandCode, setEditBrandCode] = useState("");
+  const [editBrandMargin, setEditBrandMargin] = useState("30");
+  const [editBrandRounding, setEditBrandRounding] = useState<RoundingRule>("NEAREST_10");
+  const [editBrandRecalc, setEditBrandRecalc] = useState(true);
+
+  // Edit Supplier Sheet state
+  const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
+  const [editSupName, setEditSupName] = useState("");
+  const [editSupPhone, setEditSupPhone] = useState("");
+  const [editSupTaxOffice, setEditSupTaxOffice] = useState("");
+  const [editSupEmail, setEditSupEmail] = useState("");
+  const [editSupAddress, setEditSupAddress] = useState("");
+
+  // Scalable Master-Detail Supplier <-> Brand Mapper state
+  const [selectedSupplierId, setSelectedSupplierId] = useState<number | null>(null);
+  const [supplierSearch, setSupplierSearch] = useState("");
+  const [brandSearch, setBrandSearch] = useState("");
+  const [brandFilter, setBrandFilter] = useState<"all" | "linked" | "unlinked">("all");
+  const [linkingBrandId, setLinkingBrandId] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     const [b, s] = await Promise.all([api.listBrands(token), api.listSuppliers(token)]);
     setBrands(b);
     setSuppliers(s);
+    setSelectedSupplierId((cur) =>
+      cur && s.some((x) => x.id === cur) ? cur : s[0]?.id ?? null
+    );
   }, [token]);
 
   useEffect(() => {
@@ -84,22 +130,132 @@ export function SuppliersBrandsPage({ token, isAdmin }: { token: string; isAdmin
     setMsg(null);
     setSaving(true);
     try {
-      await api.createSupplier(token, { vkn, name: supName, phone: supPhone || undefined });
+      await api.createSupplier(token, {
+        vkn,
+        name: supName,
+        phone: supPhone.trim() || undefined,
+        address: supAddress.trim() || undefined,
+      });
       setMsg({ status: "success", text: `${supName} eklendi.` });
       setVkn("");
       setSupName("");
       setSupPhone("");
+      setSupAddress("");
       setSupplierSheetOpen(false);
       await load();
     } catch (err) {
-      setMsg({ status: "danger", text: err instanceof Error ? err.message : "Tedarikçi eklenemedi." });
+      setMsg({
+        status: "danger",
+        text: err instanceof Error ? err.message : "Tedarikçi eklenemedi.",
+      });
     } finally {
       setSaving(false);
     }
   };
 
+  const openEditBrand = (b: Brand) => {
+    setEditingBrand(b);
+    setEditBrandName(b.name);
+    setEditBrandCode(b.short_code);
+    setEditBrandMargin(String(Number(b.profit_margin_percent || 0)));
+    setEditBrandRounding(b.rounding_rule);
+    setEditBrandRecalc(true);
+  };
+
+  const handleUpdateBrand = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingBrand) return;
+    setMsg(null);
+    setSaving(true);
+    try {
+      await api.updateBrand(token, editingBrand.id, {
+        name: editBrandName.trim(),
+        short_code: editBrandCode.trim().toUpperCase(),
+        profit_margin_percent: Number(editBrandMargin),
+        rounding_rule: editBrandRounding,
+        recalculate_product_prices: editBrandRecalc,
+      });
+      setMsg({ status: "success", text: `${editBrandName} güncellendi.` });
+      setEditingBrand(null);
+      await load();
+    } catch (err) {
+      setMsg({
+        status: "danger",
+        text: err instanceof Error ? err.message : "Marka güncellenemedi.",
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openEditSupplier = (s: Supplier) => {
+    setEditingSupplier(s);
+    setEditSupName(s.name);
+    setEditSupPhone(s.phone || "");
+    setEditSupTaxOffice(s.tax_office || "");
+    setEditSupEmail(s.email || "");
+    setEditSupAddress(s.address || "");
+  };
+
+  const handleUpdateSupplier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingSupplier) return;
+    setMsg(null);
+    setSaving(true);
+    try {
+      await api.updateSupplier(token, editingSupplier.id, {
+        name: editSupName.trim(),
+        phone: editSupPhone.trim() || undefined,
+        tax_office: editSupTaxOffice.trim() || undefined,
+        email: editSupEmail.trim() || undefined,
+        address: editSupAddress.trim() || undefined,
+      });
+      setMsg({ status: "success", text: `${editSupName} güncellendi.` });
+      setEditingSupplier(null);
+      await load();
+    } catch (err) {
+      setMsg({
+        status: "danger",
+        text: err instanceof Error ? err.message : "Tedarikçi güncellenemedi.",
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteBrand = async (b: Brand) => {
+    if (!window.confirm(`${b.name} markasını silmek istediğinize emin misiniz?`)) return;
+    setMsg(null);
+    try {
+      await api.deleteBrand(token, b.id);
+      setMsg({ status: "success", text: `${b.name} markası silindi.` });
+      await load();
+    } catch (err) {
+      setMsg({
+        status: "danger",
+        text: err instanceof Error ? err.message : "Marka silinemedi.",
+      });
+    }
+  };
+
+  const handleDeleteSupplier = async (s: Supplier) => {
+    if (!window.confirm(`${s.name} tedarikçisini silmek istediğinize emin misiniz?`)) return;
+    setMsg(null);
+    try {
+      await api.deleteSupplier(token, s.id);
+      setMsg({ status: "success", text: `${s.name} tedarikçisi silindi.` });
+      await load();
+    } catch (err) {
+      setMsg({
+        status: "danger",
+        text: err instanceof Error ? err.message : "Tedarikçi silinemedi.",
+      });
+    }
+  };
+
   const toggleMatrix = async (supplier: Supplier, brand: Brand) => {
     const linked = supplier.brand_ids.includes(brand.id);
+    setLinkingBrandId(brand.id);
     try {
       if (linked) {
         await api.unlinkSupplierBrand(token, supplier.id, brand.id);
@@ -108,11 +264,45 @@ export function SuppliersBrandsPage({ token, isAdmin }: { token: string; isAdmin
       }
       await load();
     } catch (err) {
-      setMsg({ status: "danger", text: err instanceof Error ? err.message : "Matris güncellenemedi." });
+      setMsg({
+        status: "danger",
+        text: err instanceof Error ? err.message : "Eşleştirme güncellenemedi.",
+      });
+    } finally {
+      setLinkingBrandId(null);
     }
   };
 
-  const totalLinks = suppliers.reduce((acc, s) => acc + s.brand_ids.length, 0);
+  const selectedSupplier = useMemo(
+    () => suppliers.find((s) => s.id === selectedSupplierId) || suppliers[0] || null,
+    [suppliers, selectedSupplierId]
+  );
+
+  const filteredSuppliers = useMemo(() => {
+    const q = supplierSearch.trim().toLowerCase();
+    if (!q) return suppliers;
+    return suppliers.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        s.vkn.toLowerCase().includes(q) ||
+        (s.address || "").toLowerCase().includes(q)
+    );
+  }, [suppliers, supplierSearch]);
+
+  const filteredBrandsForSelected = useMemo(() => {
+    if (!selectedSupplier) return [];
+    const q = brandSearch.trim().toLowerCase();
+    return brands.filter((b) => {
+      const linked = selectedSupplier.brand_ids.includes(b.id);
+      if (brandFilter === "linked" && !linked) return false;
+      if (brandFilter === "unlinked" && linked) return false;
+      if (!q) return true;
+      return (
+        b.name.toLowerCase().includes(q) ||
+        b.short_code.toLowerCase().includes(q)
+      );
+    });
+  }, [brands, selectedSupplier, brandSearch, brandFilter]);
 
   return (
     <div className="space-y-6">
@@ -126,7 +316,11 @@ export function SuppliersBrandsPage({ token, isAdmin }: { token: string; isAdmin
           <AppleCardHeader
             icon={<Tag className="h-4 w-4" />}
             title="Markalar"
-            badge={<AppleBadge tone="gray" mono>{brands.length}</AppleBadge>}
+            badge={
+              <AppleBadge tone="gray" mono>
+                {brands.length}
+              </AppleBadge>
+            }
             action={
               isAdmin && (
                 <AppleButton variant="filled" size="sm" onClick={() => setBrandSheetOpen(true)}>
@@ -139,20 +333,21 @@ export function SuppliersBrandsPage({ token, isAdmin }: { token: string; isAdmin
             {brands.length === 0 ? (
               <AppleEmptyState icon={<Tag className="h-5 w-5" />} title="Marka yok" />
             ) : (
-              <div className="overflow-hidden rounded-[12px] border border-[var(--hig-separator)]">
+              <div className="max-h-[340px] overflow-y-auto rounded-[12px] border border-[var(--hig-separator)]">
                 <table className="w-full text-[13.5px]">
-                  <thead>
+                  <thead className="sticky top-0 z-10 bg-[var(--hig-bg-elevated)]">
                     <tr className="border-b border-[var(--hig-separator)] bg-[var(--hig-bg)]/60 text-left text-[11px] font-semibold tracking-[0.03em] uppercase text-[var(--hig-label-tertiary)]">
-                      <th className="px-4 py-2.5">Marka</th>
-                      <th className="px-4 py-2.5 text-right">Marj</th>
-                      <th className="px-4 py-2.5 text-right">Yuvarlama</th>
+                      <th className="whitespace-nowrap px-4 py-2.5">Marka</th>
+                      <th className="whitespace-nowrap px-4 py-2.5 text-right">Marj</th>
+                      <th className="whitespace-nowrap px-4 py-2.5 text-right">Yuvarlama</th>
+                      {(allowEdit || allowDelete) && <th className="w-20 px-3 py-2.5 text-right" />}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--hig-separator)]">
                     {brands.map((b) => (
                       <tr key={b.id} className="transition-colors hover:bg-[var(--hig-fill)]/45">
                         <td className="px-4 py-3">
-                          <AppleBadge tone="blue" mono className="mr-2">
+                          <AppleBadge tone="blue" mono className="mr-2 !text-[#171717] dark:!text-[#F5F5F5]">
                             {b.short_code}
                           </AppleBadge>
                           <span className="font-medium text-[var(--hig-label)]">{b.name}</span>
@@ -165,6 +360,32 @@ export function SuppliersBrandsPage({ token, isAdmin }: { token: string; isAdmin
                         <td className="px-4 py-3 text-right font-mono text-[12px] text-[var(--hig-label-secondary)]">
                           {ROUNDING_LABELS[b.rounding_rule] || b.rounding_rule}
                         </td>
+                        {(allowEdit || allowDelete) && (
+                          <td className="px-3 py-3 text-right">
+                            <div className="inline-flex items-center justify-end gap-1">
+                              {allowEdit && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditBrand(b)}
+                                  title="Markayı Düzenle"
+                                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] text-[var(--hig-label-tertiary)] transition-colors hover:bg-[var(--hig-fill)] hover:text-[var(--hig-label)]"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              {allowDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteBrand(b)}
+                                  title="Markayı Sil"
+                                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] text-[var(--hig-label-tertiary)] transition-colors hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -178,7 +399,11 @@ export function SuppliersBrandsPage({ token, isAdmin }: { token: string; isAdmin
           <AppleCardHeader
             icon={<Building2 className="h-4 w-4" />}
             title="Tedarikçiler"
-            badge={<AppleBadge tone="gray" mono>{suppliers.length}</AppleBadge>}
+            badge={
+              <AppleBadge tone="gray" mono>
+                {suppliers.length}
+              </AppleBadge>
+            }
             action={
               <AppleButton variant="filled" size="sm" onClick={() => setSupplierSheetOpen(true)}>
                 <Plus className="h-3.5 w-3.5" /> Yeni Tedarikçi
@@ -189,13 +414,14 @@ export function SuppliersBrandsPage({ token, isAdmin }: { token: string; isAdmin
             {suppliers.length === 0 ? (
               <AppleEmptyState icon={<Building2 className="h-5 w-5" />} title="Tedarikçi yok" />
             ) : (
-              <div className="overflow-hidden rounded-[12px] border border-[var(--hig-separator)]">
-                <table className="w-full text-[13.5px]">
-                  <thead>
+              <div className="max-h-[340px] overflow-x-auto overflow-y-auto rounded-[12px] border border-[var(--hig-separator)]">
+                <table className="w-full min-w-[440px] text-[13.5px]">
+                  <thead className="sticky top-0 z-10 bg-[var(--hig-bg-elevated)]">
                     <tr className="border-b border-[var(--hig-separator)] bg-[var(--hig-bg)]/60 text-left text-[11px] font-semibold tracking-[0.03em] uppercase text-[var(--hig-label-tertiary)]">
-                      <th className="px-4 py-2.5">Firma</th>
-                      <th className="px-4 py-2.5">VKN</th>
-                      <th className="px-4 py-2.5 text-right">Marka</th>
+                      <th className="whitespace-nowrap px-4 py-2.5">Firma</th>
+                      <th className="whitespace-nowrap px-4 py-2.5">VKN</th>
+                      <th className="whitespace-nowrap px-4 py-2.5 text-right">Son Tedarik</th>
+                      {(allowEdit || allowDelete) && <th className="w-20 px-3 py-2.5 text-right" />}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--hig-separator)]">
@@ -208,15 +434,45 @@ export function SuppliersBrandsPage({ token, isAdmin }: { token: string; isAdmin
                               {s.phone}
                             </div>
                           )}
+                          {s.address && (
+                            <div className="mt-0.5 flex items-center gap-1 text-[11.5px] text-[var(--hig-label-tertiary)]">
+                              <MapPin className="h-3 w-3 shrink-0" />
+                              <span className="truncate max-w-[240px]">{s.address}</span>
+                            </div>
+                          )}
                         </td>
                         <td className="px-4 py-3 font-mono text-[12px] text-[var(--hig-label-secondary)] tabular-nums">
                           {s.vkn}
                         </td>
-                        <td className="px-4 py-3 text-right">
-                          <AppleBadge tone="blue" mono>
-                            {s.brand_ids.length}
-                          </AppleBadge>
+                        <td className="px-4 py-3 text-right font-mono text-[12px] text-[var(--hig-label-secondary)] tabular-nums">
+                          {fmtSupplyDate(s.last_invoice_date)}
                         </td>
+                        {(allowEdit || allowDelete) && (
+                          <td className="px-3 py-3 text-right">
+                            <div className="inline-flex items-center justify-end gap-1">
+                              {allowEdit && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditSupplier(s)}
+                                  title="Tedarikçiyi Düzenle"
+                                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] text-[var(--hig-label-tertiary)] transition-colors hover:bg-[var(--hig-fill)] hover:text-[var(--hig-label)]"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              {allowDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteSupplier(s)}
+                                  title="Tedarikçiyi Sil"
+                                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] text-[var(--hig-label-tertiary)] transition-colors hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -227,85 +483,175 @@ export function SuppliersBrandsPage({ token, isAdmin }: { token: string; isAdmin
         </AppleCard>
       </div>
 
-      {/* Executive Supplier-Brand Matrix */}
+      {/* Scalable Master-Detail Supplier <-> Brand Relationship Manager */}
       <AppleCard>
         <AppleCardHeader
           icon={<Link2 className="h-4 w-4" />}
-          title="Tedarikçi ↔ Marka Matrisi"
-          badge={<AppleBadge tone="green" mono>{totalLinks} eşleşme</AppleBadge>}
+          title="Marka Tedarikçi Eşleştirme"
         />
         <div className="p-5">
           {suppliers.length === 0 || brands.length === 0 ? (
             <AppleEmptyState icon={<Link2 className="h-5 w-5" />} title="Eşleşme verisi yok" />
           ) : (
-            <div className="overflow-x-auto rounded-[12px] border border-[var(--hig-separator)]">
-              <table className="w-full text-[13px]">
-                <thead>
-                  <tr className="border-b border-[var(--hig-separator)] bg-[var(--hig-bg)]/65 text-left">
-                    <th className="px-4 py-3 text-[11px] font-semibold tracking-[0.04em] uppercase text-[var(--hig-label-tertiary)]">
-                      Tedarikçi
-                    </th>
-                    {brands.map((b) => (
-                      <th
-                        key={b.id}
-                        className="border-l border-[var(--hig-separator)] px-4 py-3 text-center"
-                      >
-                        <div className="flex flex-col items-center gap-1">
-                          <AppleBadge tone="blue" mono>
-                            {b.short_code}
-                          </AppleBadge>
-                          <span className="max-w-[110px] truncate text-[11.5px] font-medium text-[var(--hig-label-secondary)]">
-                            {b.name}
-                          </span>
-                        </div>
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--hig-separator)]">
-                  {suppliers.map((s) => (
-                    <tr
-                      key={s.id}
-                      className="transition-colors hover:bg-[var(--hig-fill)]/35"
-                    >
-                      <td className="px-4 py-3.5">
-                        <div className="flex items-center justify-between gap-3">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+              {/* Left Pane: Searchable Supplier Selector */}
+              <div className="flex flex-col overflow-hidden rounded-[12px] border border-[var(--hig-separator)] lg:col-span-5">
+                <div className="border-b border-[var(--hig-separator)] bg-[var(--hig-bg-secondary)]/50 p-3">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--hig-label-tertiary)]" />
+                    <input
+                      value={supplierSearch}
+                      onChange={(e) => setSupplierSearch(e.target.value)}
+                      placeholder="Tedarikçi veya VKN ara..."
+                      className="h-8.5 w-full rounded-[8px] border border-[var(--hig-separator-strong)] bg-[var(--hig-bg-elevated)] pr-3 pl-8.5 text-[12.5px] text-[var(--hig-label)] placeholder:text-[var(--hig-label-tertiary)] focus:border-[var(--hig-blue)] focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <div className="max-h-[420px] divide-y divide-[var(--hig-separator)] overflow-y-auto">
+                  {filteredSuppliers.length === 0 ? (
+                    <div className="p-6 text-center text-[12.5px] text-[var(--hig-label-tertiary)]">
+                      Eşleşen tedarikçi bulunamadı.
+                    </div>
+                  ) : (
+                    filteredSuppliers.map((s) => {
+                      const active = selectedSupplier?.id === s.id;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => setSelectedSupplierId(s.id)}
+                          className={`flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition-colors ${
+                            active
+                              ? "bg-[var(--hig-blue-soft)]/70"
+                              : "hover:bg-[var(--hig-fill)]/45"
+                          }`}
+                        >
                           <div className="min-w-0">
-                            <div className="truncate font-semibold text-[var(--hig-label)]">
-                              {s.name}
+                            <div className="flex items-center gap-2">
+                              {active && (
+                                <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--hig-blue)]" />
+                              )}
+                              <span className="truncate text-[13.5px] font-semibold text-[var(--hig-label)]">
+                                {s.name}
+                              </span>
                             </div>
-                            <div className="mt-0.5 font-mono text-[11.5px] text-[var(--hig-label-tertiary)] tabular-nums">
-                              VKN {s.vkn}
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[11px] text-[var(--hig-label-tertiary)]">
+                              <span>VKN {s.vkn}</span>
+                              {s.address && (
+                                <span className="truncate max-w-[180px]">· {s.address}</span>
+                              )}
                             </div>
                           </div>
-                          <AppleBadge tone="gray" mono className="shrink-0">
-                            {s.brand_ids.length}/{brands.length}
+                          <AppleBadge tone={s.brand_ids.length > 0 ? "green" : "gray"} mono className="shrink-0">
+                            {s.brand_ids.length} marka
                           </AppleBadge>
-                        </div>
-                      </td>
-                      {brands.map((b) => {
-                        const linked = s.brand_ids.includes(b.id);
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* Right Pane: Selected Supplier's Linked Brands + Searchable Assignment List */}
+              {selectedSupplier && (
+                <div className="flex flex-col overflow-hidden rounded-[12px] border border-[var(--hig-separator)] lg:col-span-7">
+                  {/* Selected Supplier Header */}
+                  <div className="border-b border-[var(--hig-separator)] bg-[var(--hig-bg-secondary)]/50 p-4">
+                    <div>
+                      <div className="text-[14px] font-semibold text-[var(--hig-label)]">
+                        {selectedSupplier.name}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[11.5px] text-[var(--hig-label-tertiary)]">
+                        <span className="font-mono">VKN: {selectedSupplier.vkn}</span>
+                        {selectedSupplier.phone && <span>{selectedSupplier.phone}</span>}
+                        {selectedSupplier.address && (
+                          <span className="inline-flex items-center gap-1">
+                            <MapPin className="h-3 w-3" /> {selectedSupplier.address}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Brand Search & Filter Toolbar */}
+                  <div className="flex flex-col gap-2 border-b border-[var(--hig-separator)] px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="relative w-full sm:min-w-0 sm:flex-1">
+                      <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--hig-label-tertiary)]" />
+                      <input
+                        value={brandSearch}
+                        onChange={(e) => setBrandSearch(e.target.value)}
+                        placeholder="Marka veya kod ara..."
+                        className="h-8 w-full rounded-[8px] border border-[var(--hig-separator-strong)] bg-[var(--hig-bg-elevated)] pr-3 pl-8.5 text-[12.5px] text-[var(--hig-label)] placeholder:text-[var(--hig-label-tertiary)] focus:border-[var(--hig-blue)] focus:outline-none"
+                      />
+                    </div>
+                    <div className="inline-flex self-start rounded-[8px] border border-[var(--hig-separator)] bg-[var(--hig-bg-secondary)]/60 p-0.5 text-[11.5px] font-medium sm:self-auto">
+                      {(
+                        [
+                          { id: "all", label: "Tümü" },
+                          { id: "linked", label: "Eşleşen" },
+                          { id: "unlinked", label: "Eşleşmeyen" },
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setBrandFilter(tab.id)}
+                          className={`cursor-pointer rounded-[6px] px-2.5 py-1 transition-colors ${
+                            brandFilter === tab.id
+                              ? "bg-[var(--hig-bg-elevated)] font-semibold text-[var(--hig-label)] shadow-xs"
+                              : "text-[var(--hig-label-tertiary)] hover:text-[var(--hig-label)]"
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Scrollable Brand Assignment List */}
+                  <div className="max-h-[300px] divide-y divide-[var(--hig-separator)] overflow-y-auto">
+                    {filteredBrandsForSelected.length === 0 ? (
+                      <div className="p-8 text-center text-[12.5px] text-[var(--hig-label-tertiary)]">
+                        Filtreye uyan marka bulunamadı.
+                      </div>
+                    ) : (
+                      filteredBrandsForSelected.map((b) => {
+                        const linked = selectedSupplier.brand_ids.includes(b.id);
+                        const busy = linkingBrandId === b.id;
                         return (
-                          <td
+                          <div
                             key={b.id}
-                            className={`border-l border-[var(--hig-separator)] px-4 py-3.5 text-center transition-colors ${
-                              linked ? "bg-[var(--hig-green-soft)]/35" : ""
+                            onClick={() => !busy && void toggleMatrix(selectedSupplier, b)}
+                            className={`flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5 transition-colors ${
+                              linked
+                                ? "bg-[var(--hig-green-soft)]/25 hover:bg-[var(--hig-green-soft)]/40"
+                                : "hover:bg-[var(--hig-fill)]/45"
                             }`}
                           >
-                            <div className="inline-flex justify-center">
-                              <AppleToggle
-                                checked={linked}
-                                onChange={() => toggleMatrix(s, b)}
-                                label={`${s.name} — ${b.name}`}
-                              />
+                            <div className="flex min-w-0 items-center gap-3">
+                              <span
+                                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] border transition-colors ${
+                                  linked
+                                    ? "border-[var(--hig-green)] bg-[var(--hig-green)] text-white"
+                                    : "border-[var(--hig-separator-strong)] bg-[var(--hig-bg-elevated)]"
+                                }`}
+                              >
+                                {linked && <Check className="h-3.5 w-3.5" />}
+                              </span>
+                              <AppleBadge tone="blue" mono className="!text-[#171717] dark:!text-[#F5F5F5]">
+                                {b.short_code}
+                              </AppleBadge>
+                              <span className="truncate text-[13px] font-medium text-[var(--hig-label)]">
+                                {b.name}
+                              </span>
                             </div>
-                          </td>
+                          </div>
                         );
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -400,6 +746,13 @@ export function SuppliersBrandsPage({ token, isAdmin }: { token: string; isAdmin
                 required
               />
             </AppleFormField>
+            <AppleFormField label="Adres" className="col-span-2">
+              <AppleInput
+                value={supAddress}
+                onChange={(e) => setSupAddress(e.target.value)}
+                placeholder="Mahalle, Cadde, No, İlçe / İl"
+              />
+            </AppleFormField>
           </div>
           <div className="flex justify-end gap-2 border-t border-[var(--hig-separator)] pt-4">
             <AppleButton variant="gray" size="sm" onClick={() => setSupplierSheetOpen(false)}>
@@ -407,6 +760,128 @@ export function SuppliersBrandsPage({ token, isAdmin }: { token: string; isAdmin
             </AppleButton>
             <AppleButton type="submit" variant="filled" size="sm" disabled={saving}>
               <Plus className="h-3.5 w-3.5" /> Kaydet
+            </AppleButton>
+          </div>
+        </form>
+      </AppleSheet>
+
+      {/* Edit Brand Sheet */}
+      <AppleSheet
+        open={Boolean(editingBrand)}
+        onClose={() => setEditingBrand(null)}
+        title={`Marka Düzenle · ${editingBrand?.name || ""}`}
+      >
+        <form onSubmit={handleUpdateBrand} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <AppleFormField label="Marka Adı" required>
+              <AppleInput
+                value={editBrandName}
+                onChange={(e) => setEditBrandName(e.target.value)}
+                required
+              />
+            </AppleFormField>
+            <AppleFormField label="Kısa Kod" required>
+              <AppleInput
+                value={editBrandCode}
+                onChange={(e) => setEditBrandCode(e.target.value)}
+                className="font-mono uppercase"
+                required
+              />
+            </AppleFormField>
+            <AppleFormField label="Kâr Marjı (%)" required>
+              <AppleInput
+                type="number"
+                step="0.01"
+                value={editBrandMargin}
+                onChange={(e) => setEditBrandMargin(e.target.value)}
+                className="font-mono tabular-nums"
+                required
+              />
+            </AppleFormField>
+            <AppleFormField label="Yuvarlama Kuralı">
+              <AppleSelect
+                value={editBrandRounding}
+                onChange={(e) => setEditBrandRounding(e.target.value as RoundingRule)}
+              >
+                <option value="NONE">Yok</option>
+                <option value="NEAREST_5">En Yakın 5 TL</option>
+                <option value="NEAREST_10">En Yakın 10 TL</option>
+                <option value="CEIL_5">Yukarı 5 TL</option>
+                <option value="CEIL_10">Yukarı 10 TL</option>
+              </AppleSelect>
+            </AppleFormField>
+          </div>
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-[10px] border border-[var(--hig-separator)] bg-[var(--hig-bg-secondary)]/60 px-3.5 py-2.5 text-[12.5px] text-[var(--hig-label)]">
+            <input
+              type="checkbox"
+              checked={editBrandRecalc}
+              onChange={(e) => setEditBrandRecalc(e.target.checked)}
+              className="h-4 w-4 accent-[#C72232]"
+            />
+            <span>Otomatik fiyatlı ürünlerin satış fiyatını yeni marja göre yeniden hesapla</span>
+          </label>
+          <div className="flex justify-end gap-2 border-t border-[var(--hig-separator)] pt-4">
+            <AppleButton variant="gray" size="sm" onClick={() => setEditingBrand(null)}>
+              Vazgeç
+            </AppleButton>
+            <AppleButton type="submit" variant="filled" size="sm" disabled={saving}>
+              Değişiklikleri Kaydet
+            </AppleButton>
+          </div>
+        </form>
+      </AppleSheet>
+
+      {/* Edit Supplier Sheet */}
+      <AppleSheet
+        open={Boolean(editingSupplier)}
+        onClose={() => setEditingSupplier(null)}
+        title={`Tedarikçi Düzenle · VKN ${editingSupplier?.vkn || ""}`}
+      >
+        <form onSubmit={handleUpdateSupplier} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <AppleFormField label="Firma Ünvanı" required className="col-span-2">
+              <AppleInput
+                value={editSupName}
+                onChange={(e) => setEditSupName(e.target.value)}
+                required
+              />
+            </AppleFormField>
+            <AppleFormField label="Telefon">
+              <AppleInput
+                value={editSupPhone}
+                onChange={(e) => setEditSupPhone(e.target.value)}
+                placeholder="+90 212..."
+              />
+            </AppleFormField>
+            <AppleFormField label="Vergi Dairesi">
+              <AppleInput
+                value={editSupTaxOffice}
+                onChange={(e) => setEditSupTaxOffice(e.target.value)}
+                placeholder="Karşıyaka VD"
+              />
+            </AppleFormField>
+            <AppleFormField label="E-posta" className="col-span-2">
+              <AppleInput
+                type="email"
+                value={editSupEmail}
+                onChange={(e) => setEditSupEmail(e.target.value)}
+                placeholder="info@firma.com"
+              />
+            </AppleFormField>
+            <AppleFormField label="Adres" className="col-span-2">
+              <AppleInput
+                value={editSupAddress}
+                onChange={(e) => setEditSupAddress(e.target.value)}
+                placeholder="Mahalle, Cadde, No, İlçe / İl"
+              />
+            </AppleFormField>
+          </div>
+          <div className="flex justify-end gap-2 border-t border-[var(--hig-separator)] pt-4">
+            <AppleButton variant="gray" size="sm" onClick={() => setEditingSupplier(null)}>
+              Vazgeç
+            </AppleButton>
+            <AppleButton type="submit" variant="filled" size="sm" disabled={saving}>
+              Değişiklikleri Kaydet
             </AppleButton>
           </div>
         </form>

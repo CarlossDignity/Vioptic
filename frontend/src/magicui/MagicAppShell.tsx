@@ -1,3 +1,4 @@
+/* Created by Vioniqa */
 import {
   Barcode,
   BookOpenCheck,
@@ -6,6 +7,7 @@ import {
   LayoutDashboard,
   LogOut,
   Moon,
+  Palette,
   Plus,
   ShieldCheck,
   ShoppingBag,
@@ -19,6 +21,7 @@ import {
 import { BrandLogo } from "../components/AppleUI";
 import { OpticalPosForm } from "../components/OpticalPosForm";
 import { PatientsPage } from "../components/PatientsPage";
+import { ThemesPage } from "../components/ThemesPage";
 import { InvoicesPage } from "../pages/InvoicesPage";
 import { ProductsPage } from "../pages/ProductsPage";
 import { SuppliersBrandsPage } from "../pages/SuppliersBrandsPage";
@@ -43,19 +46,25 @@ export type MagicActiveTab =
   | "products"
   | "suppliers_brands"
   | "audit"
-  | "users";
+  | "users"
+  | "themes"
+  | "data_admin"
+  | "marketplaces";
 
 const TAB_TITLES: Record<MagicActiveTab, string> = {
   executive_summary: "Yönetici Özeti",
   dashboard_atakum: "Kasa Defteri · Atakum Şube",
   dashboard_meydan: "Kasa Defteri · Meydan Şube",
-  pos: "Satış Formu (POS)",
+  pos: "Hızlı Satış",
   patients: "Hasta Takibi",
-  invoices: "EDM e-Fatura",
+  invoices: "Faturalar",
   products: "Stok & Barkod",
   suppliers_brands: "Marka & Tedarikçi",
   audit: "Denetim Kayıtları",
   users: "Personel Yönetimi",
+  themes: "Temalar",
+  data_admin: "Veriler",
+  marketplaces: "Pazaryerleri",
 };
 
 const AUDIT_LABELS: Record<string, string> = {
@@ -118,6 +127,7 @@ export interface MagicAppShellProps {
   setCreateUserOpen: (v: boolean) => void;
   onCreateUser: (e: React.FormEvent) => void;
   onToggleUserBranch: (targetUser: User, branchId: number) => Promise<void>;
+  onUserUpdated?: (updated: User) => void;
 }
 
 export function MagicAppShell(props: MagicAppShellProps) {
@@ -191,7 +201,7 @@ export function MagicAppShell(props: MagicAppShellProps) {
     },
     {
       id: "pos",
-      label: "Satış Formu (POS)",
+      label: "Hızlı Satış",
       icon: <ShoppingBag className="h-[19px] w-[19px]" />,
       active: activeTab === "pos",
       dividerBefore: true,
@@ -214,7 +224,7 @@ export function MagicAppShell(props: MagicAppShellProps) {
     },
     {
       id: "invoices",
-      label: "EDM e-Fatura",
+      label: "Faturalar",
       icon: <FileCode2 className="h-[19px] w-[19px]" />,
       active: activeTab === "invoices",
       onClick: () => setActiveTab("invoices"),
@@ -241,14 +251,24 @@ export function MagicAppShell(props: MagicAppShellProps) {
       active: activeTab === "audit",
       onClick: () => setActiveTab("audit"),
     },
+    ...(isAdmin
+      ? [
+          {
+            id: "themes",
+            label: "Temalar",
+            icon: <Palette className="h-[19px] w-[19px]" />,
+            active: activeTab === "themes",
+            onClick: () => setActiveTab("themes"),
+          },
+        ]
+      : []),
   ];
 
   return (
     <div className="relative min-h-screen bg-white pb-24 text-[#171717] dark:bg-[#171717] dark:text-[#F5F5F5]">
-      {/* Subtle DotPattern Background */}
+
       <DotPattern />
 
-      {/* Clean White Glass Top Navigation Bar */}
       <header className="sticky top-0 z-30 border-b border-[#171717]/8 bg-white/92 backdrop-blur-xl dark:border-[#F7F5F0]/10 dark:bg-[#171717]/88">
         <div className="mx-auto flex h-16 max-w-[1360px] items-center justify-between gap-4 px-4 lg:px-8">
           <div className="flex min-w-0 items-center gap-4">
@@ -263,7 +283,7 @@ export function MagicAppShell(props: MagicAppShellProps) {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            {/* In-App Branch Switcher if user has 2+ branches */}
+
             {canSwitchBranch ? (
               <div className="inline-flex rounded-full border border-[#171717]/12 bg-[#F5F5F5] p-0.5 dark:border-[#F7F5F0]/14 dark:bg-[#242424]">
                 {branches
@@ -293,32 +313,6 @@ export function MagicAppShell(props: MagicAppShellProps) {
                 {userBranchLabel}
               </span>
             )}
-
-            {/* Design Switcher T1 | T2 | T3 | T4 */}
-            <div className="inline-flex rounded-full border border-[#171717]/12 bg-[#F5F5F5] p-0.5 dark:border-[#F7F5F0]/14 dark:bg-[#242424]">
-              {(
-                [
-                  { id: "apple", label: "T1" },
-                  { id: "untitled", label: "T2" },
-                  { id: "fiori", label: "T3" },
-                  { id: "magic", label: "T4" },
-                  { id: "atelier", label: "T5" },
-                ] as const
-              ).map((d) => (
-                <button
-                  key={d.id}
-                  type="button"
-                  onClick={() => onSwitchDesign(d.id)}
-                  className={`cursor-pointer rounded-full px-2.5 py-1 text-[11.5px] font-bold transition ${
-                    d.id === "magic"
-                      ? "bg-[#171717] text-white dark:bg-[#C72232] dark:text-white"
-                      : "text-[#878787] hover:text-[#171717] dark:hover:text-[#F5F5F5]"
-                  }`}
-                >
-                  {d.label}
-                </button>
-              ))}
-            </div>
 
             <button
               type="button"
@@ -376,6 +370,16 @@ export function MagicAppShell(props: MagicAppShellProps) {
           {activeTab === "suppliers_brands" && (
             <BlurFade>
               <SuppliersBrandsPage token={token} isAdmin={isAdmin} />
+            </BlurFade>
+          )}
+          {activeTab === "themes" && isAdmin && (
+            <BlurFade>
+              <ThemesPage
+                activeTheme="magic"
+                onSelectTheme={onSwitchDesign}
+                dark={dark}
+                setTheme={setTheme}
+              />
             </BlurFade>
           )}
 

@@ -1,9 +1,9 @@
+# Created by Vioniqa
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
 
 from pydantic import BaseModel
-
 
 class BrandDailyLedgerRow(BaseModel):
     brand_id: int
@@ -14,7 +14,6 @@ class BrandDailyLedgerRow(BaseModel):
     card_total: Decimal
     grand_total: Decimal
 
-
 class DailyBrandLedgerResponse(BaseModel):
     target_date: date
     rows: list[BrandDailyLedgerRow]
@@ -23,14 +22,12 @@ class DailyBrandLedgerResponse(BaseModel):
     total_card: Decimal
     grand_total: Decimal
 
-
 class MonthlyLedgerDayRow(BaseModel):
     sale_date: date
     transaction_count: int
     cash_total: Decimal
     card_total: Decimal
     daily_total: Decimal
-
 
 class MonthlyCashLedgerResponse(BaseModel):
     start_date: date
@@ -41,7 +38,6 @@ class MonthlyCashLedgerResponse(BaseModel):
     total_card: Decimal
     grand_total: Decimal
 
-
 class MonthlyHistoryRow(BaseModel):
     year: int
     month: int
@@ -51,12 +47,10 @@ class MonthlyHistoryRow(BaseModel):
     card_total: Decimal
     grand_total: Decimal
 
-
 class MonthlyHistoryResponse(BaseModel):
     rows: list[MonthlyHistoryRow]
     grand_total: Decimal
     total_transactions: int
-
 
 class BrandStockBreakdownRow(BaseModel):
     brand_id: int
@@ -67,7 +61,6 @@ class BrandStockBreakdownRow(BaseModel):
     other_units: int
     total_units: int
     model_count: int
-
 
 class RecentPatientItem(BaseModel):
     id: int
@@ -80,7 +73,6 @@ class RecentPatientItem(BaseModel):
     has_lens_rx: bool
     created_at: datetime
 
-
 class ExecutiveOverviewResponse(BaseModel):
     sunglasses_units: int
     optical_units: int
@@ -88,7 +80,6 @@ class ExecutiveOverviewResponse(BaseModel):
     total_stock_units: int
     brand_stock: list[BrandStockBreakdownRow]
     recent_patients: list[RecentPatientItem]
-
 
 class DashboardSummaryResponse(BaseModel):
     total_products: int

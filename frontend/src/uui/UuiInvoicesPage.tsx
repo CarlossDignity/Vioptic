@@ -1,5 +1,6 @@
+/* Created by Vioniqa */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, Eye, FileCode2, Sparkles, Upload } from "lucide-react";
+import { CheckCircle2, Eye, FileCode2, Upload } from "lucide-react";
 
 import { api } from "../services/api";
 import type { Brand, PurchaseInvoice } from "../types/erp";
@@ -22,6 +23,8 @@ const CELL_INPUT =
 
 export function UuiInvoicesPage({ token }: { token: string }) {
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef(0);
+  const [dragging, setDragging] = useState(false);
   const [invoices, setInvoices] = useState<PurchaseInvoice[]>([]);
   const [brands, setBrands] = useState<Brand[]>([]);
   const [statusFilter, setStatusFilter] = useState<"ALL" | "DRAFT" | "APPROVED">("ALL");
@@ -70,14 +73,30 @@ export function UuiInvoicesPage({ token }: { token: string }) {
     setEdits(map);
   };
 
-  const handleFileUpload = async (file: File) => {
+  const handleFilesUpload = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList).filter((f) => f.name.toLowerCase().endsWith(".xml"));
+    if (files.length === 0) {
+      setFeedback({ status: "danger", text: "Yalnızca .xml uzantılı dosyalar yüklenebilir." });
+      return;
+    }
     setBusy(true);
     setFeedback(null);
     try {
-      const inv = await api.uploadInvoiceXml(token, file);
-      setFeedback({ status: "success", text: `${inv.invoice_number} aktarıldı.` });
-      await load();
-      openInvoice(inv);
+      let lastInv: PurchaseInvoice | null = null;
+      for (const file of files) {
+        lastInv = await api.uploadInvoiceXml(token, file);
+      }
+      if (lastInv) {
+        setFeedback({
+          status: "success",
+          text:
+            files.length === 1
+              ? `${lastInv.invoice_number} aktarıldı.`
+              : `${files.length} fatura aktarıldı.`,
+        });
+        await load();
+        openInvoice(lastInv);
+      }
     } catch (err) {
       setFeedback({
         status: "danger",
@@ -88,21 +107,34 @@ export function UuiInvoicesPage({ token }: { token: string }) {
     }
   };
 
-  const handleSampleImport = async () => {
-    setBusy(true);
-    setFeedback(null);
-    try {
-      const inv = await api.importSampleInvoice(token);
-      setFeedback({ status: "success", text: `${inv.invoice_number} taslak olarak aktarıldı.` });
-      await load();
-      openInvoice(inv);
-    } catch (err) {
-      setFeedback({
-        status: "danger",
-        text: err instanceof Error ? err.message : "Örnek fatura yüklenemedi.",
-      });
-    } finally {
-      setBusy(false);
+  const handleDragEnter = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.dataTransfer.types.includes("Files")) return;
+    dragDepthRef.current += 1;
+    setDragging(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragging(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setDragging(false);
+    if (!busy && e.dataTransfer.files?.length) {
+      void handleFilesUpload(e.dataTransfer.files);
     }
   };
 
@@ -143,7 +175,22 @@ export function UuiInvoicesPage({ token }: { token: string }) {
   );
 
   return (
-    <div className="space-y-6">
+    <div
+      className="relative space-y-6"
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {dragging && (
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px]">
+          <div className="flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-[#C72232] bg-white px-10 py-8 text-center shadow-2xl dark:bg-[#191919]">
+            <Upload className="h-7 w-7 text-[#C72232]" />
+            <div className="text-[15px] font-semibold">UBL-TR XML Faturanızı Buraya Bırakın</div>
+          </div>
+        </div>
+      )}
+
       {feedback && (
         <UuiAlert
           status={feedback.status}
@@ -156,10 +203,10 @@ export function UuiInvoicesPage({ token }: { token: string }) {
         ref={fileRef}
         type="file"
         accept=".xml"
+        multiple
         className="hidden"
         onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) handleFileUpload(f);
+          if (e.target.files?.length) void handleFilesUpload(e.target.files);
           e.target.value = "";
         }}
       />
@@ -367,9 +414,6 @@ export function UuiInvoicesPage({ token }: { token: string }) {
                   { value: "APPROVED", label: "Onaylı" },
                 ]}
               />
-              <UuiButton variant="secondary" size="sm" disabled={busy} onClick={handleSampleImport}>
-                <Sparkles className="h-4 w-4" /> Örnek Fatura
-              </UuiButton>
               <UuiButton
                 variant="primary"
                 size="sm"
@@ -381,6 +425,31 @@ export function UuiInvoicesPage({ token }: { token: string }) {
             </>
           }
         />
+
+        <div className="border-b border-[var(--uui-border)] px-6 py-4">
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => !busy && fileRef.current?.click()}
+            onKeyDown={(e) => {
+              if (!busy && (e.key === "Enter" || e.key === " ")) {
+                e.preventDefault();
+                fileRef.current?.click();
+              }
+            }}
+            className={`flex cursor-pointer items-center justify-center gap-2.5 rounded-[10px] border border-dashed px-4 py-3.5 text-[13px] transition ${
+              dragging
+                ? "border-[#C72232] bg-[#FDF2F3]/80"
+                : "border-[var(--uui-border-strong)] bg-[var(--uui-surface-subtle)] hover:border-[#C72232]/70"
+            }`}
+          >
+            <Upload className="h-4 w-4 text-[#C72232]" />
+            <span className="font-medium text-[var(--uui-text-primary)]">
+              {busy ? "XML işleniyor..." : "XML faturanızı buraya sürükleyip bırakın"}
+            </span>
+            <span className="text-[var(--uui-text-tertiary)]">veya tıklayıp seçin (.xml)</span>
+          </div>
+        </div>
 
         {filteredInvoices.length === 0 ? (
           <UuiEmptyState icon={<FileCode2 className="h-5 w-5" />} title="Fatura bulunamadı" />

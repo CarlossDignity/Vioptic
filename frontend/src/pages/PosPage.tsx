@@ -1,3 +1,4 @@
+/* Created by Vioniqa */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Barcode,
@@ -387,7 +388,6 @@ export function PosPage({ token }: { token: string }) {
                   <AppleInput
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="Ahmet Yılmaz"
                     required
                   />
                 </AppleFormField>
@@ -395,7 +395,6 @@ export function PosPage({ token }: { token: string }) {
                   <AppleInput
                     value={customerPhone}
                     onChange={(e) => setCustomerPhone(e.target.value)}
-                    placeholder="0532 000 00 00"
                   />
                 </AppleFormField>
               </div>
@@ -405,11 +404,9 @@ export function PosPage({ token }: { token: string }) {
                   rows={2}
                   value={prescriptionNotes}
                   onChange={(e) => setPrescriptionNotes(e.target.value)}
-                  placeholder="Sağ -1.25 / Sol -1.50 Antirefle..."
                 />
               </AppleFormField>
 
-              {/* Total + Segmented Payment Mode */}
               <div className="space-y-3 rounded-[14px] border border-[var(--hig-separator)] bg-[var(--hig-bg)] p-4">
                 <div className="flex items-baseline justify-between">
                   <span className="text-[12.5px] font-medium text-[var(--hig-label-secondary)]">

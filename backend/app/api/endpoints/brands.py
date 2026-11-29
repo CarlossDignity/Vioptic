@@ -1,16 +1,21 @@
-from fastapi import APIRouter, HTTPException, status
-from sqlalchemy import or_, select
+# Created by Vioniqa
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import selectinload
 
 from app.core.audit import model_to_dict, record_audit_log
-from app.core.deps import AdminUser, DBSession, StaffOrAdminUser
+from app.core.deps import AdminUser, DBSession, StaffOrAdminUser, require_permission
 from app.models.enums import AuditAction
-from app.models.models import Brand, Product
+from app.models.models import Brand, Product, PurchaseInvoiceItem, SupplierBrand, User
 from app.schemas.brand import BrandCreate, BrandRead, BrandUpdate
 from app.services.pricing import calculate_suggested_sale_price
 
-router = APIRouter(prefix="/brands", tags=["Brands"])
+BrandManager = Annotated[User, Depends(require_permission("suppliers_brands", "manage"))]
+BrandEditor = Annotated[User, Depends(require_permission("suppliers_brands", "edit"))]
 
+router = APIRouter(prefix="/brands", tags=["Brands"])
 
 def _to_read(brand: Brand) -> BrandRead:
     return BrandRead(
@@ -25,13 +30,11 @@ def _to_read(brand: Brand) -> BrandRead:
         created_at=brand.created_at,
     )
 
-
 @router.get("", response_model=list[BrandRead])
 async def list_brands(
     _user: StaffOrAdminUser,
     db: DBSession,
 ) -> list[BrandRead]:
-    """List brands and their pricing rules (ADMIN & STAFF)."""
     stmt = (
         select(Brand)
         .options(selectinload(Brand.supplier_links))
@@ -40,14 +43,12 @@ async def list_brands(
     brands = (await db.execute(stmt)).scalars().all()
     return [_to_read(b) for b in brands]
 
-
 @router.post("", response_model=BrandRead, status_code=status.HTTP_201_CREATED)
 async def create_brand(
     payload: BrandCreate,
-    admin: AdminUser,
+    admin: BrandManager,
     db: DBSession,
 ) -> BrandRead:
-    """Create a new brand with margin & rounding rules (ADMIN only)."""
     code = payload.short_code.strip().upper()
     name = payload.name.strip()
     existing = await db.execute(
@@ -90,15 +91,13 @@ async def create_brand(
     ).scalar_one()
     return _to_read(refreshed)
 
-
 @router.put("/{brand_id}", response_model=BrandRead)
 async def update_brand(
     brand_id: int,
     payload: BrandUpdate,
-    admin: AdminUser,
+    admin: BrandEditor,
     db: DBSession,
 ) -> BrandRead:
-    """Update brand short code, margin, rounding rule, and optionally recalculate non-manual products."""
     brand = (
         await db.execute(
             select(Brand)
@@ -157,3 +156,45 @@ async def update_brand(
         )
     ).scalar_one()
     return _to_read(refreshed)
+
+@router.delete("/{brand_id}")
+async def delete_brand(
+    brand_id: int,
+    admin: AdminUser,
+    db: DBSession,
+) -> dict[str, str]:
+    brand = (await db.execute(select(Brand).where(Brand.id == brand_id))).scalar_one_or_none()
+    if brand is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Marka bulunamadı.")
+
+    prod_ref = (await db.execute(select(Product.id).where(Product.brand_id == brand_id))).first()
+    if prod_ref is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Bu markaya bağlı stok ürünleri bulunduğu için silinemez.",
+        )
+
+    inv_ref = (
+        await db.execute(select(PurchaseInvoiceItem.id).where(PurchaseInvoiceItem.brand_id == brand_id))
+    ).first()
+    if inv_ref is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Bu markaya bağlı fatura kalemleri bulunduğu için silinemez.",
+        )
+
+    b_name = brand.name
+    b_code = brand.short_code
+    await db.execute(delete(SupplierBrand).where(SupplierBrand.brand_id == brand_id))
+    await db.delete(brand)
+    await record_audit_log(
+        db,
+        action=AuditAction.BRAND_UPDATE,
+        entity_type="Brand",
+        entity_id=brand_id,
+        user=admin,
+        old_values={"name": b_name, "short_code": b_code},
+        description=f"Marka silindi (ADMIN): {b_name} [{b_code}]",
+    )
+    await db.commit()
+    return {"message": f"{b_name} markası silindi."}

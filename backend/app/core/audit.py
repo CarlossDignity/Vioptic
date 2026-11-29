@@ -1,3 +1,4 @@
+# Created by Vioniqa
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -17,25 +18,20 @@ from app.models.models import AuditLog, User
 
 SENSITIVE_FIELDS = frozenset({"hashed_password", "password", "raw_xml"})
 
-
 @dataclass
 class RequestAuditContext:
     ip_address: str | None = None
     user_agent: str | None = None
-
 
 _audit_request_ctx: ContextVar[RequestAuditContext] = ContextVar(
     "audit_request_ctx",
     default=RequestAuditContext(),
 )
 
-
 def get_audit_request_context() -> RequestAuditContext:
     return _audit_request_ctx.get()
 
-
 class AuditContextMiddleware(BaseHTTPMiddleware):
-    """Captures client IP and User-Agent into ContextVar for automatic AuditLog enrichment."""
 
     async def dispatch(self, request: Request, call_next):
         forwarded_for = request.headers.get("x-forwarded-for")
@@ -58,9 +54,7 @@ class AuditContextMiddleware(BaseHTTPMiddleware):
         finally:
             _audit_request_ctx.reset(token)
 
-
 def to_json_safe(value: Any) -> Any:
-    """Recursively convert Python / SQLAlchemy values to JSON-serializable primitives."""
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, Decimal):
@@ -79,9 +73,7 @@ def to_json_safe(value: Any) -> Any:
         return [to_json_safe(v) for v in value]
     return str(value)
 
-
 def model_to_dict(instance: Any, exclude: set[str] | None = None) -> dict[str, Any]:
-    """Serialize a SQLAlchemy ORM instance's column attributes to a JSON-safe dict."""
     excluded = set(SENSITIVE_FIELDS) | (exclude or set())
     mapper = sa_inspect(instance).mapper
     result: dict[str, Any] = {}
@@ -92,12 +84,10 @@ def model_to_dict(instance: Any, exclude: set[str] | None = None) -> dict[str, A
         result[key] = to_json_safe(getattr(instance, key, None))
     return result
 
-
 def compute_diff(
     old_values: dict[str, Any] | None,
     new_values: dict[str, Any] | None,
 ) -> dict[str, dict[str, Any]] | None:
-    """Compute a field-level diff `{field: {'old': ..., 'new': ...}}`."""
     safe_old = to_json_safe(old_values) if old_values is not None else None
     safe_new = to_json_safe(new_values) if new_values is not None else None
 
@@ -117,7 +107,6 @@ def compute_diff(
             diff[key] = {"old": old_val, "new": new_val}
     return diff or None
 
-
 async def record_audit_log(
     db: AsyncSession,
     *,
@@ -133,7 +122,6 @@ async def record_audit_log(
     ip_address: str | None = None,
     user_agent: str | None = None,
 ) -> AuditLog:
-    """Persist an AuditLog entry inside the active SQLAlchemy session."""
     ctx = get_audit_request_context()
     resolved_user_id = user.id if user is not None else user_id
     resolved_username = user.username if user is not None else username_snapshot
@@ -159,7 +147,6 @@ async def record_audit_log(
     await db.flush()
     return entry
 
-
 def audit_action(
     action: AuditAction,
     entity_type: str,
@@ -168,12 +155,6 @@ def audit_action(
     new_values_getter: Callable[[Any], dict[str, Any] | None] | None = None,
     description: str | None = None,
 ):
-    """
-    Decorator for FastAPI endpoints or async service functions that automatically
-    records an AuditLog entry upon successful execution.
-
-    Expects `db: AsyncSession` and optionally `current_user: User` in keyword arguments.
-    """
 
     def decorator(func: Callable):
         @wraps(func)

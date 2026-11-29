@@ -1,3 +1,4 @@
+/* Created by Vioniqa */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Barcode,
@@ -369,7 +370,6 @@ export function UuiPosPage({ token }: { token: string }) {
                   <UuiInput
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="Ahmet Yılmaz"
                     required
                   />
                 </UuiFormField>
@@ -377,7 +377,6 @@ export function UuiPosPage({ token }: { token: string }) {
                   <UuiInput
                     value={customerPhone}
                     onChange={(e) => setCustomerPhone(e.target.value)}
-                    placeholder="0532 000 00 00"
                   />
                 </UuiFormField>
               </div>
@@ -387,7 +386,6 @@ export function UuiPosPage({ token }: { token: string }) {
                   rows={2}
                   value={prescriptionNotes}
                   onChange={(e) => setPrescriptionNotes(e.target.value)}
-                  placeholder="Sağ -1.25 / Sol -1.50 Antirefle..."
                 />
               </UuiFormField>
 

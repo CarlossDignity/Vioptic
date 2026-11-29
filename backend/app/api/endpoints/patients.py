@@ -1,8 +1,10 @@
+# Created by Vioniqa
+import re
 from decimal import Decimal
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, status
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import selectinload
 
 from app.core.deps import DBSession, StaffOrAdminUser
@@ -19,6 +21,13 @@ from app.services.pricing import round_money
 
 router = APIRouter(prefix="/patients", tags=["Hasta Takibi (Patients)"])
 
+def normalize_phone(raw: str | None) -> str:
+    if not raw:
+        return ""
+    digits = re.sub(r"\D", "", raw)
+    if len(digits) > 10:
+        digits = digits[-10:]
+    return digits
 
 def _to_patient_read(patient: Patient) -> PatientRead:
     completed_sales = [
@@ -48,18 +57,16 @@ def _to_patient_read(patient: Patient) -> PatientRead:
         updated_at=patient.updated_at,
     )
 
-
 @router.get("", response_model=list[PatientRead])
 async def list_patients(
-    user: StaffOrAdminUser,
+    _user: StaffOrAdminUser,
     db: DBSession,
     search: Optional[str] = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
 ) -> list[PatientRead]:
-    stmt = (
-        select(Patient)
-        .options(selectinload(Patient.branch), selectinload(Patient.sales_forms))
-        .where(Patient.branch_id == user.branch_id)
+    stmt = select(Patient).options(
+        selectinload(Patient.branch),
+        selectinload(Patient.sales_forms),
     )
     if search:
         term = f"%{search.strip()}%"
@@ -75,11 +82,10 @@ async def list_patients(
     rows = (await db.execute(stmt)).scalars().all()
     return [_to_patient_read(p) for p in rows]
 
-
 @router.get("/{patient_id}", response_model=PatientDetailRead)
 async def get_patient(
     patient_id: int,
-    user: StaffOrAdminUser,
+    _user: StaffOrAdminUser,
     db: DBSession,
 ) -> PatientDetailRead:
     patient = (
@@ -98,11 +104,6 @@ async def get_patient(
     ).scalar_one_or_none()
     if patient is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Hasta bulunamadı.")
-    if patient.branch_id != user.branch_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Yalnızca kendi şubenizdeki hastaları görüntüleyebilirsiniz.",
-        )
     base = _to_patient_read(patient)
     ordered_sales = sorted(
         patient.sales_forms or [],
@@ -114,18 +115,38 @@ async def get_patient(
         sales=[sale_to_read(s) for s in ordered_sales],
     )
 
-
 @router.post("", response_model=PatientRead, status_code=status.HTTP_201_CREATED)
 async def create_patient(
     payload: PatientCreate,
     user: StaffOrAdminUser,
     db: DBSession,
 ) -> PatientRead:
+    clean_first = payload.first_name.strip()
+    clean_last = payload.last_name.strip()
+    clean_phone = payload.phone.strip() if payload.phone else None
+    norm_phone = normalize_phone(clean_phone)
+
+    if norm_phone:
+        candidates = (
+            await db.execute(
+                select(Patient).where(
+                    func.lower(Patient.first_name) == clean_first.lower(),
+                    func.lower(Patient.last_name) == clean_last.lower(),
+                )
+            )
+        ).scalars().all()
+        for existing in candidates:
+            if normalize_phone(existing.phone) == norm_phone:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Bu ad soyad ve telefon numarasıyla kayıtlı hasta zaten mevcut ({existing.full_name}).",
+                )
+
     patient = Patient(
         branch_id=user.branch_id,
-        first_name=payload.first_name.strip(),
-        last_name=payload.last_name.strip(),
-        phone=payload.phone.strip() if payload.phone else None,
+        first_name=clean_first,
+        last_name=clean_last,
+        phone=clean_phone,
         address=payload.address.strip() if payload.address else None,
         has_glasses_rx=payload.has_glasses_rx,
         has_lens_rx=payload.has_lens_rx,
@@ -143,12 +164,11 @@ async def create_patient(
     ).scalar_one()
     return _to_patient_read(refreshed)
 
-
 @router.put("/{patient_id}", response_model=PatientRead)
 async def update_patient(
     patient_id: int,
     payload: PatientUpdate,
-    user: StaffOrAdminUser,
+    _user: StaffOrAdminUser,
     db: DBSession,
 ) -> PatientRead:
     patient = (
@@ -160,11 +180,6 @@ async def update_patient(
     ).scalar_one_or_none()
     if patient is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Hasta bulunamadı.")
-    if patient.branch_id != user.branch_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Yalnızca kendi şubenizdeki hastaları güncelleyebilirsiniz.",
-        )
 
     for field, val in payload.model_dump(exclude_unset=True).items():
         if isinstance(val, str):

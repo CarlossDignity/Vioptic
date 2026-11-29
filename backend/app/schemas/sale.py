@@ -1,3 +1,4 @@
+# Created by Vioniqa
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Optional
@@ -6,12 +7,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.enums import SaleStatus
 
-
 class SalesFormItemCreate(BaseModel):
     product_id: int
     quantity: int = Field(default=1, ge=1)
     unit_sale_price: Optional[Decimal] = Field(default=None, ge=0)
-
 
 class SalesFormCreate(BaseModel):
     patient_id: Optional[int] = None
@@ -26,10 +25,16 @@ class SalesFormCreate(BaseModel):
     card_amount: Decimal = Field(default=Decimal("0.00"), ge=0)
     items: list[SalesFormItemCreate] = Field(..., min_length=1)
 
-
 class SalesFormCancelRequest(BaseModel):
     reason: str = Field(..., min_length=3, max_length=300)
 
+class SalesFormUpdate(BaseModel):
+    customer_name: Optional[str] = Field(default=None, min_length=2, max_length=150)
+    customer_phone: Optional[str] = Field(default=None, max_length=30)
+    customer_address: Optional[str] = Field(default=None, max_length=255)
+    prescription_notes: Optional[str] = None
+    cash_amount: Optional[Decimal] = Field(default=None, ge=0)
+    card_amount: Optional[Decimal] = Field(default=None, ge=0)
 
 class SalesFormItemRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -43,7 +48,6 @@ class SalesFormItemRead(BaseModel):
     quantity: int
     unit_sale_price: Decimal
     line_total: Decimal
-
 
 class SalesFormRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)

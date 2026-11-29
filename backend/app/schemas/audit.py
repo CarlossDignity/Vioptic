@@ -1,10 +1,10 @@
+# Created by Vioniqa
 from datetime import datetime
 from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict
 
 from app.models.enums import AuditAction
-
 
 class AuditLogRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -22,7 +22,6 @@ class AuditLogRead(BaseModel):
     user_agent: Optional[str] = None
     description: Optional[str] = None
     created_at: datetime
-
 
 class AuditLogListResponse(BaseModel):
     total: int

@@ -1,3 +1,4 @@
+/* Created by Vioniqa */
 import type {
   ButtonHTMLAttributes,
   InputHTMLAttributes,
@@ -43,9 +44,6 @@ export type V3Skin = "apple" | "uui";
 
 export type V3Tone = "primary" | "success" | "warning" | "danger" | "info" | "neutral";
 
-/* -------------------------------------------------------------------------- */
-/*  Dual-Skin Button (Apple HIG vs Untitled UI)                               */
-/* -------------------------------------------------------------------------- */
 export function V3Button({
   skin,
   variant = "secondary",
@@ -78,9 +76,6 @@ export function V3Button({
   return <UuiButton variant={uuiMap[variant]} size={size} iconOnly={iconOnly} {...props} />;
 }
 
-/* -------------------------------------------------------------------------- */
-/*  Dual-Skin Badge                                                           */
-/* -------------------------------------------------------------------------- */
 export function V3Badge({
   skin,
   tone = "neutral",
@@ -126,9 +121,6 @@ export function V3Badge({
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/*  Dual-Skin Card & Header                                                   */
-/* -------------------------------------------------------------------------- */
 export function V3Card({
   skin,
   className = "",
@@ -179,9 +171,6 @@ export function V3CardHeader({
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/*  Dual-Skin Segmented / ButtonGroup                                         */
-/* -------------------------------------------------------------------------- */
 export function V3Segmented<T extends string>({
   skin,
   options,

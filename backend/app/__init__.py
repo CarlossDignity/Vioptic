@@ -1,1 +1,1 @@
-"""Renk Optik ERP Backend Application Package."""
+# Created by Vioniqa

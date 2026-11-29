@@ -1,3 +1,4 @@
+# Created by Vioniqa
 from collections.abc import Callable
 from typing import Annotated
 
@@ -9,6 +10,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
 from app.core.security import InvalidTokenError, decode_access_token
+from app.core.security_guard import token_revocation
 from app.models.enums import UserRole
 from app.models.models import Branch, User
 
@@ -16,9 +18,45 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
 DBSession = Annotated[AsyncSession, Depends(get_db)]
 
+DEFAULT_ADMIN_PERMISSIONS: dict[str, dict[str, bool]] = {
+    "executive_summary": {"view": True},
+    "cash_ledger": {"view": True},
+    "pos": {"view": True, "create": True, "edit": True, "cancel": True},
+    "patients": {"view": True, "edit": True},
+    "invoices": {"view": True, "import": True, "approve": True},
+    "products": {"view": True, "edit": True},
+    "suppliers_brands": {"view": True, "manage": True, "edit": True},
+    "audit": {"view": True},
+    "users": {"view": True, "manage": True},
+}
+
+DEFAULT_STAFF_PERMISSIONS: dict[str, dict[str, bool]] = {
+    "executive_summary": {"view": False},
+    "cash_ledger": {"view": True},
+    "pos": {"view": True, "create": True, "edit": True, "cancel": True},
+    "patients": {"view": True, "edit": True},
+    "invoices": {"view": True, "import": True, "approve": False},
+    "products": {"view": True, "edit": False},
+    "suppliers_brands": {"view": True, "manage": False, "edit": False},
+    "audit": {"view": False},
+    "users": {"view": False, "manage": False},
+}
+
+def resolve_user_permissions(user: User) -> dict[str, dict[str, bool]]:
+    base = DEFAULT_ADMIN_PERMISSIONS if user.role == UserRole.ADMIN else DEFAULT_STAFF_PERMISSIONS
+    merged: dict[str, dict[str, bool]] = {k: dict(v) for k, v in base.items()}
+    if user.role == UserRole.ADMIN:
+        return merged
+    raw = user.permissions
+    if isinstance(raw, dict):
+        for screen, actions in raw.items():
+            if screen in merged and isinstance(actions, dict):
+                for act, val in actions.items():
+                    if act in merged[screen]:
+                        merged[screen][act] = bool(val)
+    return merged
 
 def resolve_user_allowed_branch_ids(user: User, active_branch_ids: list[int] | None = None) -> list[int]:
-    """Return sorted list of branch IDs this user is authorized to access."""
     if user.role == UserRole.ADMIN:
         if active_branch_ids:
             return sorted(set(active_branch_ids))
@@ -29,7 +67,6 @@ def resolve_user_allowed_branch_ids(user: User, active_branch_ids: list[int] | N
         if cleaned:
             return cleaned
     return [user.branch_id]
-
 
 async def get_current_user(
     token: Annotated[str, Depends(oauth2_scheme)],
@@ -42,6 +79,8 @@ async def get_current_user(
     )
     try:
         payload = decode_access_token(token)
+        if token_revocation.is_revoked(payload.get("jti")):
+            raise credentials_exception
         sub = payload.get("sub")
         if sub is None:
             raise credentials_exception
@@ -61,7 +100,6 @@ async def get_current_user(
         (await db.execute(select(Branch.id).where(Branch.is_active.is_(True)).order_by(Branch.id.asc()))).scalars().all()
     )
     allowed = resolve_user_allowed_branch_ids(user, active_ids)
-    # Apply active session branch from JWT if authorized
     if isinstance(token_branch_id, int) and token_branch_id in allowed and token_branch_id != user.branch_id:
         branch_obj = (
             await db.execute(select(Branch).where(Branch.id == token_branch_id))
@@ -72,9 +110,7 @@ async def get_current_user(
 
     return user
 
-
 def require_roles(*allowed_roles: UserRole) -> Callable:
-    """Role-based access control dependency factory."""
     allowed_set = set(allowed_roles)
 
     async def _role_checker(
@@ -89,6 +125,37 @@ def require_roles(*allowed_roles: UserRole) -> Callable:
 
     return _role_checker
 
+def require_permission(screen: str, action: str = "view") -> Callable:
+    async def _perm_checker(
+        current_user: Annotated[User, Depends(get_current_user)],
+    ) -> User:
+        if current_user.role == UserRole.ADMIN:
+            return current_user
+        perms = resolve_user_permissions(current_user)
+        if not perms.get(screen, {}).get(action, False):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Bu ekran veya işlem için yetkiniz bulunmamaktadır.",
+            )
+        return current_user
+
+    return _perm_checker
+
+def require_any_permission(*pairs: tuple[str, str]) -> Callable:
+    async def _perm_checker(
+        current_user: Annotated[User, Depends(get_current_user)],
+    ) -> User:
+        if current_user.role == UserRole.ADMIN:
+            return current_user
+        perms = resolve_user_permissions(current_user)
+        if not any(perms.get(scr, {}).get(act, False) for scr, act in pairs):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Bu ekran veya işlem için yetkiniz bulunmamaktadır.",
+            )
+        return current_user
+
+    return _perm_checker
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
 AdminUser = Annotated[User, Depends(require_roles(UserRole.ADMIN))]

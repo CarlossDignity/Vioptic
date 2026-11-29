@@ -1,3 +1,4 @@
+# Created by Vioniqa
 from collections.abc import AsyncGenerator
 
 from sqlalchemy import event
@@ -9,7 +10,6 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.core.config import settings
-
 
 def _build_engine(database_url: str) -> AsyncEngine:
     connect_args = {}
@@ -33,7 +33,6 @@ def _build_engine(database_url: str) -> AsyncEngine:
 
     return eng
 
-
 engine: AsyncEngine = _build_engine(settings.DATABASE_URL)
 
 AsyncSessionLocal = async_sessionmaker(
@@ -44,9 +43,7 @@ AsyncSessionLocal = async_sessionmaker(
     autocommit=False,
 )
 
-
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
-    """FastAPI dependency providing a scoped AsyncSession per request."""
     async with AsyncSessionLocal() as session:
         try:
             yield session

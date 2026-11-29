@@ -1,3 +1,4 @@
+/* Created by Vioniqa */
 import type { DetailedHTMLProps, HTMLAttributes } from "react";
 
 type UI5Props<T = Record<string, unknown>> = DetailedHTMLProps<HTMLAttributes<HTMLElement>, HTMLElement> &

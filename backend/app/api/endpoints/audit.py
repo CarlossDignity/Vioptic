@@ -1,20 +1,22 @@
+# Created by Vioniqa
 from datetime import datetime
-from typing import Optional
+from typing import Annotated, Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 
-from app.core.deps import AdminUser, DBSession
+from app.core.deps import DBSession, require_permission
 from app.models.enums import AuditAction
-from app.models.models import AuditLog
+from app.models.models import AuditLog, User
 from app.schemas.audit import AuditLogListResponse, AuditLogRead
+
+AuditViewer = Annotated[User, Depends(require_permission("audit", "view"))]
 
 router = APIRouter(prefix="/audit-logs", tags=["Audit Logs"])
 
-
 @router.get("", response_model=AuditLogListResponse)
 async def list_audit_logs(
-    _admin: AdminUser,
+    _admin: AuditViewer,
     db: DBSession,
     action: Optional[AuditAction] = Query(default=None),
     user_id: Optional[int] = Query(default=None),
@@ -25,7 +27,6 @@ async def list_audit_logs(
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> AuditLogListResponse:
-    """Filterable AuditLog table (ADMIN only)."""
     filters = []
     if action is not None:
         filters.append(AuditLog.action == action)

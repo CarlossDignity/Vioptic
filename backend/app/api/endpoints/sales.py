@@ -1,24 +1,26 @@
-from datetime import datetime, timezone
+# Created by Vioniqa
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
 from app.core.audit import record_audit_log
-from app.core.deps import DBSession, StaffOrAdminUser
-from app.models.enums import AuditAction, SaleStatus
+from app.core.deps import DBSession, StaffOrAdminUser, resolve_user_permissions
+from app.models.enums import AuditAction, SaleStatus, UserRole
 from app.models.models import Patient, Product, SalesForm, SalesFormItem
 from app.schemas.sale import (
     SalesFormCancelRequest,
     SalesFormCreate,
     SalesFormItemRead,
     SalesFormRead,
+    SalesFormUpdate,
 )
 from app.services.pricing import round_money
 
 router = APIRouter(prefix="/sales", tags=["Digital Sales Form (POS)"])
-
 
 def _to_read(form: SalesForm) -> SalesFormRead:
     return SalesFormRead(
@@ -56,18 +58,19 @@ def _to_read(form: SalesForm) -> SalesFormRead:
         ],
     )
 
-
 async def _generate_form_no(db: DBSession, branch_id: int) -> str:
     year = datetime.now(timezone.utc).year
     count = (await db.execute(select(func.count(SalesForm.id)))).scalar_one()
     return f"RO-S{branch_id}-{year}-{count + 1:05d}"
-
 
 @router.get("", response_model=list[SalesFormRead])
 async def list_sales(
     user: StaffOrAdminUser,
     db: DBSession,
     limit: int = Query(default=50, ge=1, le=200),
+    sale_date: Optional[date] = Query(default=None),
+    branch_id: Optional[int] = Query(default=None, ge=1),
+    all_branches: bool = Query(default=False),
 ) -> list[SalesFormRead]:
     stmt = (
         select(SalesForm)
@@ -76,13 +79,26 @@ async def list_sales(
             selectinload(SalesForm.staff),
             selectinload(SalesForm.items).selectinload(SalesFormItem.brand),
         )
-        .where(SalesForm.branch_id == user.branch_id)
-        .order_by(SalesForm.created_at.desc(), SalesForm.id.desc())
-        .limit(limit)
     )
+    perms = resolve_user_permissions(user)
+    can_view_all = user.role == UserRole.ADMIN or perms.get("executive_summary", {}).get("view", False)
+
+    if all_branches and can_view_all:
+        if branch_id is not None:
+            stmt = stmt.where(SalesForm.branch_id == branch_id)
+    elif branch_id is not None and can_view_all:
+        stmt = stmt.where(SalesForm.branch_id == branch_id)
+    else:
+        stmt = stmt.where(SalesForm.branch_id == user.branch_id)
+
+    if sale_date is not None:
+        day_start = datetime.combine(sale_date, time.min, tzinfo=timezone.utc)
+        day_end = day_start + timedelta(days=1)
+        stmt = stmt.where(SalesForm.created_at >= day_start, SalesForm.created_at < day_end)
+
+    stmt = stmt.order_by(SalesForm.created_at.desc(), SalesForm.id.desc()).limit(limit)
     rows = (await db.execute(stmt)).scalars().all()
     return [_to_read(s) for s in rows]
-
 
 @router.post("", response_model=SalesFormRead, status_code=status.HTTP_201_CREATED)
 async def create_sale(
@@ -148,31 +164,56 @@ async def create_sale(
             ),
         )
 
-    # Auto-link or create Patient record in user's branch
+    import re as _re
+
+    def _norm_phone(raw: str | None) -> str:
+        if not raw:
+            return ""
+        d = _re.sub(r"\D", "", raw)
+        return d[-10:] if len(d) > 10 else d
+
     patient_id: int | None = None
     clean_name = payload.customer_name.strip()
     clean_phone = payload.customer_phone.strip() if payload.customer_phone else None
     clean_addr = payload.customer_address.strip() if payload.customer_address else None
+    norm_phone = _norm_phone(clean_phone)
 
     patient_obj: Patient | None = None
     if payload.patient_id is not None:
         patient_obj = (
-            await db.execute(
-                select(Patient).where(
-                    Patient.id == payload.patient_id,
-                    Patient.branch_id == user.branch_id,
-                )
-            )
+            await db.execute(select(Patient).where(Patient.id == payload.patient_id))
         ).scalar_one_or_none()
-    elif clean_phone:
-        patient_obj = (
+    elif norm_phone:
+        parts = clean_name.split(None, 1)
+        fn = (parts[0] if parts else clean_name).lower()
+        ln = (parts[1] if len(parts) > 1 else "").lower()
+        candidates = (
             await db.execute(
                 select(Patient).where(
-                    Patient.branch_id == user.branch_id,
-                    Patient.phone == clean_phone,
+                    func.lower(Patient.first_name) == fn,
+                    func.lower(Patient.last_name) == ln,
                 )
             )
-        ).scalars().first()
+        ).scalars().all()
+        patient_obj = next(
+            (c for c in candidates if _norm_phone(c.phone) == norm_phone),
+            None,
+        )
+
+    inferred_glasses = payload.has_glasses_rx
+    inferred_lens = payload.has_lens_rx
+    for prod, _qty, _up, _lt in prepared_items:
+        cat_val = (
+            prod.category.value if hasattr(prod.category, "value") else str(prod.category or "")
+        ).upper()
+        name_up = (prod.name or "").upper()
+        if cat_val in {"CONTACT_LENS", "LENS"} or "LENS" in name_up:
+            inferred_lens = True
+        elif cat_val in {"SUNGLASSES", "OPTICAL", "OPTICAL_FRAME"} or any(
+            k in name_up
+            for k in ("GÖZLÜK", "GOZLUK", "GÜNEŞ", "GUNES", "OPTİK", "OPTIK", "ÇERÇEVE", "CERCEVE")
+        ):
+            inferred_glasses = True
 
     if patient_obj is None:
         parts = clean_name.split(None, 1)
@@ -184,8 +225,8 @@ async def create_sale(
             last_name=last_name,
             phone=clean_phone,
             address=clean_addr,
-            has_glasses_rx=payload.has_glasses_rx,
-            has_lens_rx=payload.has_lens_rx,
+            has_glasses_rx=inferred_glasses,
+            has_lens_rx=inferred_lens,
             prescription_data=payload.prescription_data,
         )
         db.add(patient_obj)
@@ -193,9 +234,9 @@ async def create_sale(
     else:
         if clean_addr:
             patient_obj.address = clean_addr
-        if payload.has_glasses_rx:
+        if inferred_glasses:
             patient_obj.has_glasses_rx = True
-        if payload.has_lens_rx:
+        if inferred_lens:
             patient_obj.has_lens_rx = True
         if payload.prescription_data:
             patient_obj.prescription_data = payload.prescription_data
@@ -257,6 +298,10 @@ async def create_sale(
     )
     await db.commit()
 
+    from app.services.marketplace import trigger_auto_marketplace_sync
+
+    await trigger_auto_marketplace_sync(db, [p.id for p, _, _, _ in prepared_items])
+
     refreshed = (
         await db.execute(
             select(SalesForm)
@@ -269,7 +314,6 @@ async def create_sale(
         )
     ).scalar_one()
     return _to_read(refreshed)
-
 
 @router.post("/{sale_id}/cancel", response_model=SalesFormRead)
 async def cancel_sale(
@@ -322,6 +366,97 @@ async def cancel_sale(
             "total_amount": sale.total_amount,
         },
         description=f"Satış iptal edildi ({sale.form_no}): {sale.cancel_reason}",
+    )
+    await db.commit()
+    refreshed = (
+        await db.execute(
+            select(SalesForm)
+            .options(
+                selectinload(SalesForm.branch),
+                selectinload(SalesForm.staff),
+                selectinload(SalesForm.items).selectinload(SalesFormItem.brand),
+            )
+            .where(SalesForm.id == sale.id)
+        )
+    ).scalar_one()
+    return _to_read(refreshed)
+
+@router.patch("/{sale_id}", response_model=SalesFormRead)
+async def update_sale(
+    sale_id: int,
+    payload: SalesFormUpdate,
+    user: StaffOrAdminUser,
+    db: DBSession,
+) -> SalesFormRead:
+    sale = (
+        await db.execute(
+            select(SalesForm)
+            .options(
+                selectinload(SalesForm.branch),
+                selectinload(SalesForm.staff),
+                selectinload(SalesForm.items).selectinload(SalesFormItem.brand),
+            )
+            .where(SalesForm.id == sale_id)
+        )
+    ).scalar_one_or_none()
+    if sale is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Satış formu bulunamadı.")
+    if user.role != UserRole.ADMIN and sale.branch_id != user.branch_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Yalnızca kendi şubenizdeki satışları düzenleyebilirsiniz.",
+        )
+    if sale.status == SaleStatus.CANCELLED:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="İptal edilmiş satış düzenlenemez.",
+        )
+
+    old_values = {
+        "customer_name": sale.customer_name,
+        "customer_phone": sale.customer_phone,
+        "customer_address": sale.customer_address,
+        "prescription_notes": sale.prescription_notes,
+        "cash_amount": str(sale.cash_amount),
+        "card_amount": str(sale.card_amount),
+        "total_amount": str(sale.total_amount),
+    }
+
+    if payload.customer_name is not None:
+        sale.customer_name = payload.customer_name.strip()
+    if payload.customer_phone is not None:
+        sale.customer_phone = payload.customer_phone.strip() or None
+    if payload.customer_address is not None:
+        sale.customer_address = payload.customer_address.strip() or None
+    if payload.prescription_notes is not None:
+        sale.prescription_notes = payload.prescription_notes.strip() or None
+
+    if payload.cash_amount is not None or payload.card_amount is not None:
+        new_cash = round_money(payload.cash_amount if payload.cash_amount is not None else sale.cash_amount)
+        new_card = round_money(payload.card_amount if payload.card_amount is not None else sale.card_amount)
+        sale.cash_amount = new_cash
+        sale.card_amount = new_card
+        sale.total_amount = round_money(new_cash + new_card)
+
+    new_values = {
+        "customer_name": sale.customer_name,
+        "customer_phone": sale.customer_phone,
+        "customer_address": sale.customer_address,
+        "prescription_notes": sale.prescription_notes,
+        "cash_amount": str(sale.cash_amount),
+        "card_amount": str(sale.card_amount),
+        "total_amount": str(sale.total_amount),
+    }
+
+    await record_audit_log(
+        db,
+        action=AuditAction.SALE_CREATE,
+        entity_type="SalesForm",
+        entity_id=sale.id,
+        user=user,
+        old_values=old_values,
+        new_values=new_values,
+        description=f"Satış güncellendi ({sale.form_no}) - {sale.customer_name}",
     )
     await db.commit()
     refreshed = (

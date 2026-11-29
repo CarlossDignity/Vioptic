@@ -1,3 +1,4 @@
+/* Created by Vioniqa */
 import { useCallback, useEffect, useState } from "react";
 import { Calendar, Eye, MapPin, Phone, Plus, ReceiptText, UserRound } from "lucide-react";
 
@@ -52,14 +53,11 @@ export function PatientsPage({ skin = "apple", token }: { skin?: V3Skin; token: 
   const [detail, setDetail] = useState<PatientDetail | null>(null);
   const [msg, setMsg] = useState<{ status: "success" | "danger"; text: string } | null>(null);
 
-  // Create patient modal
   const [createOpen, setCreateOpen] = useState(false);
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [phone, setPhone] = useState("");
   const [address, setAddress] = useState("");
-  const [hasGlasses, setHasGlasses] = useState(true);
-  const [hasLens, setHasLens] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
@@ -93,8 +91,8 @@ export function PatientsPage({ skin = "apple", token }: { skin?: V3Skin; token: 
         last_name: lastName,
         phone: phone || undefined,
         address: address || undefined,
-        has_glasses_rx: hasGlasses,
-        has_lens_rx: hasLens,
+        has_glasses_rx: false,
+        has_lens_rx: false,
         prescription_data: EMPTY_RX,
       });
       setMsg({ status: "success", text: `${created.full_name} kaydedildi.` });
@@ -294,13 +292,19 @@ export function PatientsPage({ skin = "apple", token }: { skin?: V3Skin; token: 
                               <span className={`font-mono text-[12px] font-semibold ${t.text}`}>
                                 {s.form_no}
                               </span>
-                              <V3Badge
-                                skin={skin}
-                                tone={s.status === "COMPLETED" ? "success" : "danger"}
-                                dot
-                              >
-                                {s.status === "COMPLETED" ? "Tamamlandı" : "İptal"}
-                              </V3Badge>
+                              {s.branch_name && (
+                                <V3Badge
+                                  skin={skin}
+                                  tone={s.branch_id === 2 ? "neutral" : "primary"}
+                                >
+                                  {s.branch_name}
+                                </V3Badge>
+                              )}
+                              {s.status === "CANCELLED" && (
+                                <V3Badge skin={skin} tone="danger" dot>
+                                  İptal
+                                </V3Badge>
+                              )}
                             </div>
                             <div className={`mt-0.5 text-[12px] ${t.muted}`}>
                               {s.items.map((it) => `${it.product_name_snapshot || it.brand_name} (×${it.quantity})`).join(", ")}
@@ -342,29 +346,11 @@ export function PatientsPage({ skin = "apple", token }: { skin?: V3Skin; token: 
               <V3Input skin={skin} value={lastName} onChange={(e) => setLastName(e.target.value)} required />
             </V3FormField>
             <V3FormField skin={skin} label="Telefon No">
-              <V3Input skin={skin} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="0532..." />
+              <V3Input skin={skin} value={phone} onChange={(e) => setPhone(e.target.value)} />
             </V3FormField>
             <V3FormField skin={skin} label="Adres">
-              <V3Input skin={skin} value={address} onChange={(e) => setAddress(e.target.value)} placeholder="SAMSUN" />
+              <V3Input skin={skin} value={address} onChange={(e) => setAddress(e.target.value)} />
             </V3FormField>
-          </div>
-          <div className="flex gap-3">
-            <label className={`flex cursor-pointer items-center gap-2 text-[13px] ${t.text}`}>
-              <input
-                type="checkbox"
-                checked={hasGlasses}
-                onChange={(e) => setHasGlasses(e.target.checked)}
-              />
-              Gözlük
-            </label>
-            <label className={`flex cursor-pointer items-center gap-2 text-[13px] ${t.text}`}>
-              <input
-                type="checkbox"
-                checked={hasLens}
-                onChange={(e) => setHasLens(e.target.checked)}
-              />
-              Lens
-            </label>
           </div>
           <div className={`flex justify-end gap-2 border-t ${t.border} pt-4`}>
             <V3Button skin={skin} variant="secondary" size="sm" onClick={() => setCreateOpen(false)}>

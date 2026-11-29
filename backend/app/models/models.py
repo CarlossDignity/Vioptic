@@ -1,3 +1,4 @@
+# Created by Vioniqa
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Optional
@@ -31,14 +32,10 @@ from app.models.enums import (
     UserRole,
 )
 
-
 class Base(DeclarativeBase):
-    """SQLAlchemy 2.0 Declarative Base for all Renk Optik ERP models."""
     pass
 
-
 class TimestampMixin:
-    """Reusable created_at / updated_at columns with UTC timezone."""
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -51,11 +48,6 @@ class TimestampMixin:
         nullable=False,
     )
 
-
-# ---------------------------------------------------------------------------
-# 0. Branch (Şube Yönetimi — Çok Şubeli Lokasyon)
-# ---------------------------------------------------------------------------
-
 class Branch(TimestampMixin, Base):
     __tablename__ = "branches"
 
@@ -66,7 +58,6 @@ class Branch(TimestampMixin, Base):
     phone: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
-    # Relationships
     users: Mapped[list["User"]] = relationship(back_populates="branch")
     patients: Mapped[list["Patient"]] = relationship(back_populates="branch")
     products: Mapped[list["Product"]] = relationship(back_populates="branch")
@@ -75,11 +66,6 @@ class Branch(TimestampMixin, Base):
 
     def __repr__(self) -> str:
         return f"<Branch id={self.id} code={self.code!r} name={self.name!r}>"
-
-
-# ---------------------------------------------------------------------------
-# 1. User & AuditLog (Çoklu Personel & Denetim Kaydı)
-# ---------------------------------------------------------------------------
 
 class User(TimestampMixin, Base):
     __tablename__ = "users"
@@ -92,6 +78,7 @@ class User(TimestampMixin, Base):
         index=True,
     )
     allowed_branch_ids: Mapped[Optional[list[int]]] = mapped_column(JSON, nullable=True)
+    permissions: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
     username: Mapped[str] = mapped_column(String(50), unique=True, index=True, nullable=False)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -105,7 +92,6 @@ class User(TimestampMixin, Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    # Relationships
     branch: Mapped["Branch"] = relationship(back_populates="users")
     audit_logs: Mapped[list["AuditLog"]] = relationship(back_populates="user")
     sales_forms: Mapped[list["SalesForm"]] = relationship(
@@ -115,7 +101,6 @@ class User(TimestampMixin, Base):
 
     def __repr__(self) -> str:
         return f"<User id={self.id} username={self.username!r} role={self.role.value} branch_id={self.branch_id}>"
-
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
@@ -147,7 +132,6 @@ class AuditLog(Base):
         index=True,
     )
 
-    # Relationships
     user: Mapped[Optional["User"]] = relationship(back_populates="audit_logs")
 
     __table_args__ = (
@@ -160,11 +144,6 @@ class AuditLog(Base):
             f"<AuditLog id={self.id} action={self.action.value} "
             f"entity={self.entity_type}:{self.entity_id}>"
         )
-
-
-# ---------------------------------------------------------------------------
-# 2. Supplier, Brand & SupplierBrand (Tedarikçi & Marka Yönetimi)
-# ---------------------------------------------------------------------------
 
 class Supplier(TimestampMixin, Base):
     __tablename__ = "suppliers"
@@ -179,7 +158,6 @@ class Supplier(TimestampMixin, Base):
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
-    # Relationships
     brand_links: Mapped[list["SupplierBrand"]] = relationship(
         back_populates="supplier",
         cascade="all, delete-orphan",
@@ -194,7 +172,6 @@ class Supplier(TimestampMixin, Base):
 
     def __repr__(self) -> str:
         return f"<Supplier id={self.id} vkn={self.vkn!r} name={self.name!r}>"
-
 
 class Brand(TimestampMixin, Base):
     __tablename__ = "brands"
@@ -212,11 +189,9 @@ class Brand(TimestampMixin, Base):
         default=RoundingRule.NONE,
         nullable=False,
     )
-    # Optional aliases/keywords for UBL-TR XML line item auto-matching (e.g. ["RAYBAN", "RB"])
     aliases: Mapped[Optional[list[str]]] = mapped_column(JSON, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
-    # Relationships
     supplier_links: Mapped[list["SupplierBrand"]] = relationship(
         back_populates="brand",
         cascade="all, delete-orphan",
@@ -236,9 +211,7 @@ class Brand(TimestampMixin, Base):
     def __repr__(self) -> str:
         return f"<Brand id={self.id} short_code={self.short_code!r} name={self.name!r}>"
 
-
 class SupplierBrand(Base):
-    """Many-to-Many association table mapping Suppliers to Brands."""
     __tablename__ = "supplier_brands"
 
     supplier_id: Mapped[int] = mapped_column(
@@ -257,7 +230,6 @@ class SupplierBrand(Base):
         nullable=False,
     )
 
-    # Relationships
     supplier: Mapped["Supplier"] = relationship(
         back_populates="brand_links",
         overlaps="brands,suppliers",
@@ -267,17 +239,11 @@ class SupplierBrand(Base):
         overlaps="brands,suppliers",
     )
 
-
-# ---------------------------------------------------------------------------
-# 3. Product (Ürünler — Faz 2 WooCommerce & Trendyol Uyumlu)
-# ---------------------------------------------------------------------------
-
 class Product(TimestampMixin, Base):
     __tablename__ = "products"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
 
-    # Core identification & barcode
     barcode: Mapped[str] = mapped_column(String(32), unique=True, index=True, nullable=False)
     barcode_type: Mapped[BarcodeType] = mapped_column(
         SAEnum(BarcodeType, name="barcode_type_enum", native_enum=False),
@@ -286,7 +252,6 @@ class Product(TimestampMixin, Base):
     )
     custom_sku: Mapped[Optional[str]] = mapped_column(String(64), unique=True, index=True, nullable=True)
 
-    # Foreign keys
     branch_id: Mapped[int] = mapped_column(
         ForeignKey("branches.id", ondelete="RESTRICT"),
         default=1,
@@ -304,7 +269,6 @@ class Product(TimestampMixin, Base):
         nullable=True,
     )
 
-    # Optical domain attributes
     category: Mapped[ProductCategory] = mapped_column(
         SAEnum(ProductCategory, name="product_category_enum", native_enum=False),
         default=ProductCategory.SUNGLASSES,
@@ -314,9 +278,8 @@ class Product(TimestampMixin, Base):
     name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     model_code: Mapped[str] = mapped_column(String(80), index=True, nullable=False)
     color_code: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
-    ekartman: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)  # e.g. "54-18-140"
+    ekartman: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
 
-    # Pricing & stock
     net_cost_price: Mapped[Decimal] = mapped_column(
         Numeric(12, 2),
         default=Decimal("0.00"),
@@ -336,11 +299,8 @@ class Product(TimestampMixin, Base):
     is_manual_price: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
-    # -----------------------------------------------------------------------
-    # Phase 2 Readiness: WooCommerce REST API & Trendyol Seller API Columns
-    # -----------------------------------------------------------------------
     gtin: Mapped[Optional[str]] = mapped_column(String(32), index=True, nullable=True)
-    gender: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)  # UNISEX/WOMEN/MEN/KIDS
+    gender: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     frame_material: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     frame_shape: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     lens_color: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
@@ -348,7 +308,6 @@ class Product(TimestampMixin, Base):
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     image_urls: Mapped[Optional[list[str]]] = mapped_column(JSON, nullable=True)
 
-    # WooCommerce REST API mapping
     woocommerce_product_id: Mapped[Optional[str]] = mapped_column(String(64), index=True, nullable=True)
     woocommerce_sync_status: Mapped[MarketplaceSyncStatus] = mapped_column(
         SAEnum(MarketplaceSyncStatus, name="wc_sync_status_enum", native_enum=False),
@@ -360,7 +319,6 @@ class Product(TimestampMixin, Base):
         nullable=True,
     )
 
-    # Trendyol Seller API mapping
     trendyol_product_id: Mapped[Optional[str]] = mapped_column(String(64), index=True, nullable=True)
     trendyol_barcode: Mapped[Optional[str]] = mapped_column(String(64), index=True, nullable=True)
     trendyol_category_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
@@ -376,7 +334,6 @@ class Product(TimestampMixin, Base):
     )
     marketplace_attributes: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
 
-    # Relationships
     branch: Mapped["Branch"] = relationship(back_populates="products")
     brand: Mapped["Brand"] = relationship(back_populates="products")
     supplier: Mapped[Optional["Supplier"]] = relationship(back_populates="products")
@@ -396,11 +353,6 @@ class Product(TimestampMixin, Base):
             f"model={self.model_code!r} stock={self.stock_quantity}>"
         )
 
-
-# ---------------------------------------------------------------------------
-# 4. PurchaseInvoice & PurchaseInvoiceItem (EDM e-Fatura UBL-TR Kayıtları)
-# ---------------------------------------------------------------------------
-
 class PurchaseInvoice(TimestampMixin, Base):
     __tablename__ = "purchase_invoices"
 
@@ -416,7 +368,7 @@ class PurchaseInvoice(TimestampMixin, Base):
         unique=True,
         index=True,
         nullable=False,
-    )  # ETTN (Unique to prevent duplicate invoice imports)
+    )
     invoice_number: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     supplier_id: Mapped[int] = mapped_column(
         ForeignKey("suppliers.id", ondelete="RESTRICT"),
@@ -451,7 +403,6 @@ class PurchaseInvoice(TimestampMixin, Base):
     approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
-    # Relationships
     branch: Mapped["Branch"] = relationship(back_populates="purchase_invoices")
     supplier: Mapped["Supplier"] = relationship(back_populates="purchase_invoices")
     items: Mapped[list["PurchaseInvoiceItem"]] = relationship(
@@ -467,7 +418,6 @@ class PurchaseInvoice(TimestampMixin, Base):
             f"<PurchaseInvoice id={self.id} number={self.invoice_number!r} "
             f"ettn={self.invoice_uuid!r} status={self.status.value}>"
         )
-
 
 class PurchaseInvoiceItem(Base):
     __tablename__ = "purchase_invoice_items"
@@ -495,6 +445,8 @@ class PurchaseInvoiceItem(Base):
     parsed_model_code: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     parsed_color_code: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     parsed_ekartman: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    parsed_gender: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    parsed_category: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     custom_sku: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
 
     quantity: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
@@ -504,7 +456,6 @@ class PurchaseInvoiceItem(Base):
     vat_rate: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal("20.00"), nullable=False)
     vat_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
 
-    # Computed unit net cost (discount deducted + VAT added) & pricing preview
     net_cost_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     suggested_sale_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     final_sale_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
@@ -516,7 +467,6 @@ class PurchaseInvoiceItem(Base):
         nullable=False,
     )
 
-    # Relationships
     invoice: Mapped["PurchaseInvoice"] = relationship(back_populates="items")
     product: Mapped[Optional["Product"]] = relationship(back_populates="invoice_items")
     brand: Mapped[Optional["Brand"]] = relationship()
@@ -525,11 +475,6 @@ class PurchaseInvoiceItem(Base):
         CheckConstraint("quantity > 0", name="ck_purchase_invoice_items_qty_positive"),
         UniqueConstraint("invoice_id", "line_number", name="uq_invoice_line_number"),
     )
-
-
-# ---------------------------------------------------------------------------
-# 4.5. Patient (Hasta Takibi & Reçete Geçmişi)
-# ---------------------------------------------------------------------------
 
 class Patient(TimestampMixin, Base):
     __tablename__ = "patients"
@@ -550,18 +495,12 @@ class Patient(TimestampMixin, Base):
     prescription_data: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
-    # Relationships
     branch: Mapped["Branch"] = relationship(back_populates="patients")
     sales_forms: Mapped[list["SalesForm"]] = relationship(back_populates="patient")
 
     @property
     def full_name(self) -> str:
         return f"{self.first_name} {self.last_name}".strip()
-
-
-# ---------------------------------------------------------------------------
-# 5. SalesForm & SalesFormItem (Dijital Hasta Satış Formu / POS)
-# ---------------------------------------------------------------------------
 
 class SalesForm(TimestampMixin, Base):
     __tablename__ = "sales_forms"
@@ -607,7 +546,6 @@ class SalesForm(TimestampMixin, Base):
     cancelled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     cancel_reason: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
 
-    # Relationships
     branch: Mapped["Branch"] = relationship(back_populates="sales_forms")
     patient: Mapped[Optional["Patient"]] = relationship(back_populates="sales_forms")
     staff: Mapped["User"] = relationship(
@@ -633,7 +571,6 @@ class SalesForm(TimestampMixin, Base):
             f"total={self.total_amount} status={self.status.value}>"
         )
 
-
 class SalesFormItem(Base):
     __tablename__ = "sales_form_items"
 
@@ -648,7 +585,6 @@ class SalesFormItem(Base):
         index=True,
         nullable=False,
     )
-    # Captured at sale time for immutable brand-based cash ledger reports (Kasa Defteri)
     brand_id: Mapped[int] = mapped_column(
         ForeignKey("brands.id", ondelete="RESTRICT"),
         index=True,
@@ -667,7 +603,6 @@ class SalesFormItem(Base):
         nullable=False,
     )
 
-    # Relationships
     sales_form: Mapped["SalesForm"] = relationship(back_populates="items")
     product: Mapped["Product"] = relationship(back_populates="sales_items")
     brand: Mapped["Brand"] = relationship(back_populates="sales_items")
@@ -675,4 +610,62 @@ class SalesFormItem(Base):
     __table_args__ = (
         CheckConstraint("quantity > 0", name="ck_sales_form_items_qty_positive"),
         CheckConstraint("unit_sale_price >= 0", name="ck_sales_form_items_price_non_negative"),
+    )
+
+
+class MarketplaceIntegration(Base):
+    __tablename__ = "marketplace_integrations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    platform: Mapped[str] = mapped_column(String(32), unique=True, index=True, nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    auto_sync_on_stock_change: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    auto_create_as_draft: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    store_url: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    seller_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    api_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    api_secret: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    webhook_secret: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+
+    price_markup_percent: Mapped[Decimal] = mapped_column(
+        Numeric(6, 2),
+        default=Decimal("0.00"),
+        nullable=False,
+    )
+    sync_branch_ids: Mapped[Optional[list[int]]] = mapped_column(JSON, nullable=True)
+
+    last_test_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_sync_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class MarketplaceSyncLog(Base):
+    __tablename__ = "marketplace_sync_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    platform: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    action: Mapped[str] = mapped_column(String(40), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    items_processed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    items_succeeded: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    items_failed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    details: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
     )

@@ -1,3 +1,4 @@
+# Created by Vioniqa
 from datetime import datetime, timezone
 from decimal import Decimal
 import re
@@ -8,8 +9,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.core.audit import model_to_dict, record_audit_log
-from app.core.deps import DBSession, StaffOrAdminUser
-from app.models.enums import AuditAction, BarcodeType, InvoiceStatus, RoundingRule
+from app.core.deps import AdminUser, DBSession, StaffOrAdminUser
+from app.models.enums import AuditAction, BarcodeType, InvoiceStatus, ProductCategory, RoundingRule
 from app.models.models import (
     Brand,
     Product,
@@ -34,7 +35,6 @@ from app.services.pricing import calculate_suggested_sale_price, round_money
 
 router = APIRouter(prefix="/invoices", tags=["EDM e-Fatura (UBL-TR)"])
 
-
 def _to_read(
     invoice: PurchaseInvoice,
     *,
@@ -50,6 +50,10 @@ def _to_read(
         supplier_id=invoice.supplier_id,
         supplier_name=invoice.supplier.name if invoice.supplier else None,
         supplier_vkn=invoice.supplier.vkn if invoice.supplier else None,
+        supplier_phone=invoice.supplier.phone if invoice.supplier else None,
+        supplier_tax_office=invoice.supplier.tax_office if invoice.supplier else None,
+        supplier_address=invoice.supplier.address if invoice.supplier else None,
+        supplier_is_registered=bool(invoice.supplier.is_active) if invoice.supplier else False,
         invoice_date=invoice.invoice_date,
         currency_code=invoice.currency_code,
         subtotal_amount=invoice.subtotal_amount,
@@ -76,6 +80,8 @@ def _to_read(
                 parsed_model_code=item.parsed_model_code,
                 parsed_color_code=item.parsed_color_code,
                 parsed_ekartman=item.parsed_ekartman,
+                parsed_gender=item.parsed_gender,
+                parsed_category=item.parsed_category,
                 custom_sku=item.custom_sku,
                 quantity=item.quantity,
                 unit_price_excl_vat=item.unit_price_excl_vat,
@@ -92,60 +98,68 @@ def _to_read(
         ],
     )
 
-
-async def _find_or_create_brand(
+async def _match_existing_brand(
     db: DBSession,
     raw_item_name: str,
     seller_code: Optional[str],
     brand_hint: Optional[str],
     supplier: Supplier,
     all_brands: list[Brand],
-    auto_created_names: list[str],
-) -> Brand:
-    haystack = f"{raw_item_name or ''} {seller_code or ''}".upper()
+) -> Optional[Brand]:
+    linked_ids = set(
+        (
+            await db.execute(
+                select(SupplierBrand.brand_id).where(SupplierBrand.supplier_id == supplier.id)
+            )
+        ).scalars().all()
+    )
+    ordered_brands = [b for b in all_brands if b.id in linked_ids] + [
+        b for b in all_brands if b.id not in linked_ids
+    ]
 
-    # 1. Exact/alias match against existing brands
-    for brand in all_brands:
+    hint_upper = (brand_hint or "").strip().upper()
+    haystack = f"{raw_item_name or ''} {seller_code or ''} {hint_upper}".upper()
+
+    if hint_upper:
+        for brand in ordered_brands:
+            tokens = {brand.name.upper(), brand.short_code.upper()} | {
+                str(a).upper() for a in (brand.aliases or [])
+            }
+            if hint_upper in tokens:
+                return brand
+
+    for brand in ordered_brands:
         candidates = [brand.name.upper()] + [str(a).upper() for a in (brand.aliases or [])]
         for token in candidates:
             if len(token) >= 2 and re.search(rf"(?<![A-Z0-9]){re.escape(token)}(?![A-Z0-9])", haystack):
-                await _ensure_supplier_brand_link(db, supplier.id, brand.id)
                 return brand
 
-    # 2. Auto-create new brand from detected hint
-    clean_name = (brand_hint or "GENEL MARKA").strip().title()
-    clean_name = re.sub(r"\s+", " ", clean_name)[:120]
+    return None
 
-    # Check case-insensitive collision
-    for brand in all_brands:
-        if brand.name.lower() == clean_name.lower():
-            await _ensure_supplier_brand_link(db, supplier.id, brand.id)
-            return brand
+def _learn_brand_alias(brand: Brand, seller_code: Optional[str], raw_item_name: str) -> None:
+    aliases = [str(a).upper() for a in (brand.aliases or [])]
+    candidates: list[str] = []
+    if seller_code:
+        clean = seller_code.strip().upper()
+        m = re.match(r"^0?([A-Z]{2,4})[\s0-9]", clean)
+        if m:
+            pref = m.group(1)
+            if len(pref) >= 2 and pref not in {"BIN", "OTH", "CL", "SKU"}:
+                candidates.append(pref)
+    if not candidates and raw_item_name:
+        first_word = re.split(r"[\s\-_/]+", raw_item_name.strip().upper())[0]
+        if len(first_word) >= 3 and first_word.isalpha() and first_word not in {
+            "METAL", "ACETATE", "MOLDED", "KADIN", "ERKEK", "UNISEX", "GUNES", "GÜNEŞ", "OPTIK", "OPTİK"
+        }:
+            candidates.append(first_word)
 
-    # Derive unique short_code
-    letters = re.sub(r"[^A-Z]", "", clean_name.upper())
-    base_code = (letters[:3] if len(letters) >= 3 else (letters or "MRK"))
-    existing_codes = {b.short_code.upper() for b in all_brands}
-    short_code = base_code
-    counter = 1
-    while short_code in existing_codes:
-        short_code = f"{base_code[:2]}{counter}"
-        counter += 1
-
-    new_brand = Brand(
-        name=clean_name,
-        short_code=short_code,
-        profit_margin_percent=Decimal("30.00"),
-        rounding_rule=RoundingRule.NEAREST_10,
-        aliases=[clean_name.upper(), short_code],
-    )
-    db.add(new_brand)
-    await db.flush()
-    all_brands.append(new_brand)
-    auto_created_names.append(f"{new_brand.name} [{new_brand.short_code}]")
-    await _ensure_supplier_brand_link(db, supplier.id, new_brand.id)
-    return new_brand
-
+    changed = False
+    for tok in candidates:
+        if tok not in aliases:
+            aliases.append(tok)
+            changed = True
+    if changed:
+        brand.aliases = aliases
 
 async def _ensure_supplier_brand_link(db: DBSession, supplier_id: int, brand_id: int) -> None:
     exists = (
@@ -160,7 +174,6 @@ async def _ensure_supplier_brand_link(db: DBSession, supplier_id: int, brand_id:
         db.add(SupplierBrand(supplier_id=supplier_id, brand_id=brand_id))
         await db.flush()
 
-
 async def _import_xml_content(
     db: DBSession,
     raw_xml: str,
@@ -172,7 +185,6 @@ async def _import_xml_content(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    # Duplicate ETTN protection
     dup = (
         await db.execute(
             select(PurchaseInvoice).where(PurchaseInvoice.invoice_uuid == parsed.invoice_uuid)
@@ -187,7 +199,6 @@ async def _import_xml_content(
             ),
         )
 
-    # Supplier lookup by VKN -> auto-create if missing
     auto_created_supplier = False
     supplier = (
         await db.execute(select(Supplier).where(Supplier.vkn == parsed.supplier.vkn))
@@ -200,20 +211,12 @@ async def _import_xml_content(
             phone=parsed.supplier.phone,
             email=parsed.supplier.email,
             address=parsed.supplier.address,
-            notes="UBL-TR XML içe aktarım sırasında VKN üzerinden otomatik oluşturuldu.",
+            is_active=False,
+            notes="Kayıtsız tedarikçi taslağı — fatura onaylandığında aktif tedarikçi olur.",
         )
         db.add(supplier)
         await db.flush()
         auto_created_supplier = True
-        await record_audit_log(
-            db,
-            action=AuditAction.SUPPLIER_CREATE,
-            entity_type="Supplier",
-            entity_id=supplier.id,
-            user=user,
-            new_values=model_to_dict(supplier),
-            description=f"e-Fatura XML üzerinden yeni tedarikçi oluşturuldu: {supplier.name} (VKN: {supplier.vkn})",
-        )
 
     all_brands = list((await db.execute(select(Brand))).scalars().all())
     auto_created_brands: list[str] = []
@@ -231,6 +234,11 @@ async def _import_xml_content(
         total_amount=parsed.total_amount,
         status=InvoiceStatus.DRAFT,
         source=source,
+        notes=(
+            f"{parsed.skipped_lines_count} adet 0 TL / sistem satırı otomatik filtrelendi."
+            if parsed.skipped_lines_count > 0
+            else None
+        ),
         raw_xml=raw_xml,
         imported_by_id=user.id,
     )
@@ -238,29 +246,38 @@ async def _import_xml_content(
     await db.flush()
 
     for line in parsed.items:
-        brand = await _find_or_create_brand(
+        brand = await _match_existing_brand(
             db,
             raw_item_name=line.raw_item_name,
             seller_code=line.seller_item_code,
             brand_hint=line.detected_brand_hint,
             supplier=supplier,
             all_brands=all_brands,
-            auto_created_names=auto_created_brands,
         )
-        suggested = calculate_suggested_sale_price(
-            line.net_cost_price,
-            brand.profit_margin_percent,
-            brand.rounding_rule,
-        )
+        if brand is not None:
+            suggested = calculate_suggested_sale_price(
+                line.net_cost_price,
+                brand.profit_margin_percent,
+                brand.rounding_rule,
+            )
+        else:
+            suggested = calculate_suggested_sale_price(
+                line.net_cost_price,
+                Decimal("30.00"),
+                RoundingRule.NEAREST_10,
+            )
         inv_item = PurchaseInvoiceItem(
             invoice_id=invoice.id,
             line_number=line.line_number,
-            brand_id=brand.id,
+            brand_id=brand.id if brand is not None else None,
             raw_item_name=line.raw_item_name,
             seller_item_code=line.seller_item_code,
             parsed_model_code=line.parsed_model_code,
             parsed_color_code=line.parsed_color_code,
             parsed_ekartman=line.parsed_ekartman,
+            parsed_gender=line.parsed_gender,
+            parsed_category=line.parsed_category,
+            custom_sku=line.custom_sku,
             quantity=line.quantity,
             unit_price_excl_vat=line.unit_price_excl_vat,
             discount_rate=line.discount_rate,
@@ -293,6 +310,25 @@ async def _import_xml_content(
     )
     await db.commit()
 
+    if source == "EDM_API" and supplier.is_active:
+        loaded_check = (
+            await db.execute(
+                select(PurchaseInvoice)
+                .options(selectinload(PurchaseInvoice.items))
+                .where(PurchaseInvoice.id == invoice.id)
+            )
+        ).scalar_one()
+        if len(loaded_check.items) > 0 and all(it.brand_id is not None for it in loaded_check.items):
+            return await approve_invoice(
+                invoice_id=invoice.id,
+                payload=InvoiceApproveRequest(
+                    items=[],
+                    notes="EDM API %100 eşleşme ile otomatik stoğa alındı.",
+                ),
+                user=user,
+                db=db,
+            )
+
     loaded = (
         await db.execute(
             select(PurchaseInvoice)
@@ -309,7 +345,6 @@ async def _import_xml_content(
         auto_created_supplier=auto_created_supplier,
         auto_created_brands=auto_created_brands,
     )
-
 
 @router.get("", response_model=list[PurchaseInvoiceRead])
 async def list_invoices(
@@ -328,7 +363,6 @@ async def list_invoices(
     )
     rows = (await db.execute(stmt)).scalars().all()
     return [_to_read(inv) for inv in rows]
-
 
 @router.get("/{invoice_id}", response_model=PurchaseInvoiceRead)
 async def get_invoice(
@@ -356,6 +390,7 @@ async def get_invoice(
         )
     return _to_read(inv)
 
+MAX_XML_BYTES = 5 * 1024 * 1024
 
 @router.post("/upload-xml", response_model=PurchaseInvoiceRead, status_code=status.HTTP_201_CREATED)
 async def upload_ubl_xml(
@@ -363,21 +398,28 @@ async def upload_ubl_xml(
     user: StaffOrAdminUser = None,
     db: DBSession = None,
 ) -> PurchaseInvoiceRead:
-    """Upload a local EDM Bilişim UBL-TR .xml e-Fatura file for preview."""
-    content = await file.read()
+    if file.filename and not file.filename.lower().endswith(".xml"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Yalnızca .xml uzantılı UBL-TR e-Fatura dosyaları yüklenebilir.",
+        )
+    content = await file.read(MAX_XML_BYTES + 1)
+    if len(content) > MAX_XML_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="XML dosyası en fazla 5 MB olabilir.",
+        )
     try:
         raw_xml = content.decode("utf-8-sig")
     except UnicodeDecodeError:
         raw_xml = content.decode("iso-8859-9", errors="replace")
     return await _import_xml_content(db, raw_xml, user, source="XML_UPLOAD")
 
-
 @router.post("/import-sample", response_model=PurchaseInvoiceRead, status_code=status.HTTP_201_CREATED)
 async def import_sample_ubl_xml(
     user: StaffOrAdminUser,
     db: DBSession,
 ) -> PurchaseInvoiceRead:
-    """Import a built-in realistic UBL-TR optical distributor invoice for immediate testing."""
     xml_data = SAMPLE_UBL_TR_XML
     if user.branch_id != 1:
         xml_data = xml_data.replace(
@@ -388,14 +430,12 @@ async def import_sample_ubl_xml(
         )
     return await _import_xml_content(db, xml_data, user, source="XML_UPLOAD")
 
-
 @router.post("/edm/fetch", response_model=list[PurchaseInvoiceRead])
 async def fetch_from_edm_soap(
     payload: EDMFetchRequest,
     user: StaffOrAdminUser,
     db: DBSession,
 ) -> list[PurchaseInvoiceRead]:
-    """Pull incoming UBL-TR invoices from EDM Bilişim SOAP/WCF service."""
     client = EDMSoapClient()
     try:
         xml_docs = await client.fetch_incoming_invoices(payload.start_date, payload.end_date)
@@ -407,7 +447,6 @@ async def fetch_from_edm_soap(
         imported.append(await _import_xml_content(db, doc, user, source="EDM_API"))
     return imported
 
-
 @router.post("/{invoice_id}/approve", response_model=PurchaseInvoiceRead)
 async def approve_invoice_to_stock(
     invoice_id: int,
@@ -415,13 +454,6 @@ async def approve_invoice_to_stock(
     user: StaffOrAdminUser,
     db: DBSession,
 ) -> PurchaseInvoiceRead:
-    """
-    Approve a DRAFT UBL-TR invoice:
-    - Applies any preview edits (final_sale_price, custom_sku, brand, model/color/ekartman)
-    - Matches existing Product (by brand + model + color + ekartman) or creates a new Product
-      with an independent unique EAN-13 barcode
-    - Increments stock_quantity atomically and records AuditLogs
-    """
     invoice = (
         await db.execute(
             select(PurchaseInvoice)
@@ -450,8 +482,14 @@ async def approve_invoice_to_stock(
     created_products = 0
     updated_products = 0
 
-    for item in invoice.items:
+    if invoice.supplier is not None and not invoice.supplier.is_active:
+        invoice.supplier.is_active = True
+
+    for item in list(invoice.items):
         ov = override_map.get(item.id)
+        if ov is not None and ov.skip:
+            await db.delete(item)
+            continue
         if ov is not None:
             if ov.brand_id is not None:
                 item.brand_id = ov.brand_id
@@ -461,6 +499,10 @@ async def approve_invoice_to_stock(
                 item.parsed_color_code = ov.parsed_color_code.strip() or None
             if ov.parsed_ekartman is not None:
                 item.parsed_ekartman = ov.parsed_ekartman.strip() or None
+            if ov.parsed_gender is not None:
+                item.parsed_gender = ov.parsed_gender.strip() or None
+            if ov.parsed_category is not None:
+                item.parsed_category = ov.parsed_category.strip() or None
             if ov.custom_sku is not None:
                 item.custom_sku = ov.custom_sku.strip() or None
             if ov.final_sale_price is not None:
@@ -470,13 +512,13 @@ async def approve_invoice_to_stock(
         if brand is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Satır {item.line_number} için geçerli bir marka seçilmelidir.",
+                detail=f"Satır {item.line_number} için geçerli bir marka seçilmelidir (veya satırı hariç tutun).",
             )
 
         await _ensure_supplier_brand_link(db, invoice.supplier_id, brand.id)
+        _learn_brand_alias(brand, item.seller_item_code, item.raw_item_name)
 
         model_code = (item.parsed_model_code or f"LINE{item.line_number}").upper()
-        # Try finding existing product with same brand + model + color + ekartman
         existing_prod = (
             await db.execute(
                 select(Product).where(
@@ -501,6 +543,8 @@ async def approve_invoice_to_stock(
                 existing_prod.is_manual_price = existing_prod.is_manual_price or is_manual
             if item.custom_sku and not existing_prod.custom_sku:
                 existing_prod.custom_sku = item.custom_sku
+            if item.parsed_gender and not existing_prod.gender:
+                existing_prod.gender = item.parsed_gender
             item.product_id = existing_prod.id
             updated_products += 1
             await record_audit_log(
@@ -514,7 +558,6 @@ async def approve_invoice_to_stock(
                 description=f"Fatura onayından stok arttırıldı (+{item.quantity}): {existing_prod.barcode}",
             )
         else:
-            # Generate unique independent EAN-13 barcode
             barcode = None
             for _ in range(25):
                 cand = generate_barcode(BarcodeType.EAN13, brand.short_code)
@@ -528,6 +571,11 @@ async def approve_invoice_to_stock(
             display_name = " ".join(
                 p for p in [brand.name, model_code, item.parsed_color_code, item.parsed_ekartman] if p
             )
+            try:
+                resolved_category = ProductCategory(item.parsed_category) if item.parsed_category else ProductCategory.SUNGLASSES
+            except ValueError:
+                resolved_category = ProductCategory.SUNGLASSES
+
             product = Product(
                 branch_id=user.branch_id,
                 barcode=barcode,
@@ -535,10 +583,12 @@ async def approve_invoice_to_stock(
                 custom_sku=item.custom_sku,
                 brand_id=brand.id,
                 supplier_id=invoice.supplier_id,
+                category=resolved_category,
                 name=display_name,
                 model_code=model_code,
                 color_code=item.parsed_color_code,
                 ekartman=item.parsed_ekartman,
+                gender=item.parsed_gender,
                 net_cost_price=item.net_cost_price,
                 vat_rate=item.vat_rate,
                 sale_price=item.final_sale_price,
@@ -584,6 +634,12 @@ async def approve_invoice_to_stock(
     )
     await db.commit()
 
+    from app.services.marketplace import trigger_auto_marketplace_sync
+
+    synced_pids = [it.product_id for it in invoice.items if it.product_id]
+    if synced_pids:
+        await trigger_auto_marketplace_sync(db, synced_pids)
+
     refreshed = (
         await db.execute(
             select(PurchaseInvoice)
@@ -596,3 +652,47 @@ async def approve_invoice_to_stock(
         )
     ).scalar_one()
     return _to_read(refreshed)
+
+@router.delete("/{invoice_id}")
+async def delete_invoice(
+    invoice_id: int,
+    admin: AdminUser,
+    db: DBSession,
+) -> dict[str, str]:
+    invoice = (
+        await db.execute(
+            select(PurchaseInvoice)
+            .options(selectinload(PurchaseInvoice.items))
+            .where(PurchaseInvoice.id == invoice_id)
+        )
+    ).scalar_one_or_none()
+    if invoice is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fatura bulunamadı.")
+
+    inv_no = invoice.invoice_number
+    inv_uuid = invoice.invoice_uuid
+    sup_id = invoice.supplier_id
+    for item in list(invoice.items):
+        await db.delete(item)
+    await db.delete(invoice)
+    await db.flush()
+
+    sup = (await db.execute(select(Supplier).where(Supplier.id == sup_id))).scalar_one_or_none()
+    if sup is not None and not sup.is_active:
+        remaining = (
+            await db.execute(select(PurchaseInvoice.id).where(PurchaseInvoice.supplier_id == sup_id))
+        ).first()
+        if remaining is None:
+            await db.delete(sup)
+
+    await record_audit_log(
+        db,
+        action=AuditAction.INVOICE_IMPORT,
+        entity_type="PurchaseInvoice",
+        entity_id=invoice_id,
+        user=admin,
+        old_values={"invoice_number": inv_no, "invoice_uuid": inv_uuid},
+        description=f"Fatura silindi (ADMIN): {inv_no} (ETTN: {inv_uuid})",
+    )
+    await db.commit()
+    return {"message": f"{inv_no} numaralı fatura silindi."}

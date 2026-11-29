@@ -1,3 +1,4 @@
+# Created by Vioniqa
 import asyncio
 from decimal import Decimal
 
@@ -10,17 +11,7 @@ from app.core.security import hash_password
 from app.models.enums import AuditAction, RoundingRule, UserRole
 from app.models.models import Branch, Brand, Supplier, SupplierBrand, User
 
-
 async def seed_database(session: AsyncSession) -> dict[str, int]:
-    """
-    Idempotent seed script for Renk Optik ERP (2-Branch Setup):
-    - 2 Branches: Atakum Şube (ATAKUM), Meydan Şube (MEYDAN)
-    - Admin user (`Yigit`) -> Atakum & Meydan
-    - Staff user (`Atakum`) -> Atakum
-    - Staff user (`Meydan`) -> Meydan
-    - Staff user (`Melek`) -> Atakum & Meydan
-    - Sample brands & supplier links
-    """
     created_counts = {
         "branches": 0,
         "users": 0,
@@ -29,7 +20,6 @@ async def seed_database(session: AsyncSession) -> dict[str, int]:
         "supplier_brands": 0,
     }
 
-    # 0. Branches
     seed_branches = [
         {"code": "ATAKUM", "name": "Atakum Şube"},
         {"code": "MEYDAN", "name": "Meydan Şube"},
@@ -45,7 +35,6 @@ async def seed_database(session: AsyncSession) -> dict[str, int]:
             created_counts["branches"] += 1
         branch_map[br.code] = br
 
-    # 1. Users
     seed_users = [
         {
             "username": "Yigit",
@@ -108,7 +97,6 @@ async def seed_database(session: AsyncSession) -> dict[str, int]:
         if user.role == UserRole.ADMIN and admin_user is None:
             admin_user = user
 
-    # 2. Brands
     seed_brands = [
         {
             "name": "Ray-Ban",
@@ -148,7 +136,6 @@ async def seed_database(session: AsyncSession) -> dict[str, int]:
             )
         brand_map[brand.short_code] = brand
 
-    # 3. Sample Supplier & SupplierBrand matrix
     sample_vkn = "1111111111"
     sup_res = await session.execute(select(Supplier).where(Supplier.vkn == sample_vkn))
     supplier = sup_res.scalar_one_or_none()
@@ -186,7 +173,6 @@ async def seed_database(session: AsyncSession) -> dict[str, int]:
     await session.commit()
     return created_counts
 
-
 async def main() -> None:
     async with AsyncSessionLocal() as session:
         counts = await seed_database(session)
@@ -198,7 +184,6 @@ async def main() -> None:
             f"Suppliers: +{counts['suppliers']}, "
             f"SupplierBrands: +{counts['supplier_brands']}"
         )
-
 
 if __name__ == "__main__":
     asyncio.run(main())

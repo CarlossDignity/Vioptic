@@ -1,3 +1,4 @@
+# Created by Vioniqa
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Optional
@@ -5,7 +6,6 @@ from typing import Any, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.sale import SalesFormRead
-
 
 class PatientCreate(BaseModel):
     first_name: str = Field(..., min_length=1, max_length=80)
@@ -17,7 +17,6 @@ class PatientCreate(BaseModel):
     prescription_data: Optional[dict[str, Any]] = None
     notes: Optional[str] = None
 
-
 class PatientUpdate(BaseModel):
     first_name: Optional[str] = Field(default=None, min_length=1, max_length=80)
     last_name: Optional[str] = Field(default=None, max_length=80)
@@ -27,7 +26,6 @@ class PatientUpdate(BaseModel):
     has_lens_rx: Optional[bool] = None
     prescription_data: Optional[dict[str, Any]] = None
     notes: Optional[str] = None
-
 
 class PatientRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -49,7 +47,6 @@ class PatientRead(BaseModel):
     last_visit_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
-
 
 class PatientDetailRead(PatientRead):
     sales: list[SalesFormRead] = Field(default_factory=list)

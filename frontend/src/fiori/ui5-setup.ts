@@ -1,11 +1,9 @@
-// Official SAP UI5 Web Components v2.29 — SAP Fiori for Web (v1.148 · Horizon)
+/* Created by Vioniqa */
 import { setTheme } from "@ui5/webcomponents-base/dist/config/Theme.js";
 
-// Theme & i18n assets for sap_horizon & sap_horizon_dark
 import "@ui5/webcomponents/dist/Assets.js";
 import "@ui5/webcomponents-fiori/dist/Assets.js";
 
-// Core Web Components
 import "@ui5/webcomponents/dist/Avatar.js";
 import "@ui5/webcomponents/dist/Bar.js";
 import "@ui5/webcomponents/dist/BusyIndicator.js";
@@ -25,7 +23,6 @@ import "@ui5/webcomponents/dist/Select.js";
 import "@ui5/webcomponents/dist/Tag.js";
 import "@ui5/webcomponents/dist/Title.js";
 
-// Fiori Layout & Shell Web Components
 import "@ui5/webcomponents-fiori/dist/NavigationLayout.js";
 import "@ui5/webcomponents-fiori/dist/ShellBar.js";
 import "@ui5/webcomponents-fiori/dist/ShellBarItem.js";
@@ -34,7 +31,6 @@ import "@ui5/webcomponents-fiori/dist/SideNavigationGroup.js";
 import "@ui5/webcomponents-fiori/dist/SideNavigationItem.js";
 import "@ui5/webcomponents-fiori/dist/SideNavigationSubItem.js";
 
-// SAP Fiori Horizon Icons
 import "@ui5/webcomponents-icons/dist/add.js";
 import "@ui5/webcomponents-icons/dist/bar-code.js";
 import "@ui5/webcomponents-icons/dist/building.js";

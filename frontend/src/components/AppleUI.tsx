@@ -1,10 +1,7 @@
+/* Created by Vioniqa */
 import { useEffect, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { AlertCircle, CheckCircle2, Info, Search, X } from "lucide-react";
 
-/**
- * Official transparent Renk Optik — Tarık Terzi logo.
- * Automatically swaps between light and dark mode variants without distorting brand colors.
- */
 export function BrandLogo({
   className = "h-12 w-auto object-contain",
   alt = "Renk Optik — Tarık Terzi",

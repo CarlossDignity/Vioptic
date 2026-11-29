@@ -1,4 +1,6 @@
+# Created by Vioniqa
 FROM python:3.12-slim
+LABEL maintainer="Vioniqa" developer="Vioniqa"
 
 WORKDIR /app
 
@@ -17,4 +19,4 @@ COPY . .
 
 EXPOSE 8000
 
-CMD ["sh", "-c", "alembic upgrade head && python -m app.seed && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+CMD ["sh", "-c", "alembic upgrade head && if [ \"$RUN_SEED\" = \"true\" ]; then python -m app.seed; fi && uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'"]

@@ -1,9 +1,6 @@
+/* Created by Vioniqa */
 import type { BarcodeLabel } from "../types/erp";
 
-/**
- * Deterministic visual barcode bars (SVG) for thermal optical tail-label preview
- * and browser print output alongside exact ZPL II commands.
- */
 export function BarcodeSvg({ value, height = 34 }: { value: string; height?: number }) {
   const bits: number[] = [1, 0, 1];
   for (let i = 0; i < value.length; i++) {

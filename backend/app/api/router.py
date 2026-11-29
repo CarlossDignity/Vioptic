@@ -1,3 +1,4 @@
+# Created by Vioniqa
 from fastapi import APIRouter
 
 from app.api.endpoints import (
@@ -6,7 +7,9 @@ from app.api.endpoints import (
     branches,
     brands,
     dashboard,
+    data_admin,
     invoices,
+    marketplaces,
     patients,
     products,
     sales,
@@ -24,3 +27,5 @@ api_router.include_router(products.router)
 api_router.include_router(invoices.router)
 api_router.include_router(sales.router)
 api_router.include_router(dashboard.router)
+api_router.include_router(data_admin.router)
+api_router.include_router(marketplaces.router)
