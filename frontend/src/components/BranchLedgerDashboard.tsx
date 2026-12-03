@@ -20,6 +20,7 @@ import type {
   DashboardSummary,
   ExecutiveOverview,
   MonthlyCashLedger,
+  SalesForm,
 } from "../types/erp";
 import {
   V3Alert,
@@ -74,6 +75,39 @@ function formatDayShort(iso: string) {
   }).format(dt);
 }
 
+function shiftIsoDate(iso: string, deltaDays: number) {
+  return shiftDate(iso, deltaDays);
+}
+
+function formatTimeOnly(iso: string) {
+  try {
+    return new Intl.DateTimeFormat("tr-TR", {
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(new Date(iso));
+  } catch {
+    return "—";
+  }
+}
+
+function parseSaleLens(sale: SalesForm): { name: string; price: number } {
+  const rawItems = sale.items.map((it) => it.lens_info).filter((v): v is string => Boolean(v));
+  if (rawItems.length === 0) return { name: "", price: 0 };
+  const names: string[] = [];
+  let totalPrice = 0;
+  for (const raw of rawItems) {
+    const m = raw.match(/^(.*?)\s*\(₺\s*([\d.,]+)\)\s*$/);
+    if (m) {
+      if (m[1].trim()) names.push(m[1].trim());
+      const parsed = Number(m[2].replace(/\./g, "").replace(",", "."));
+      if (Number.isFinite(parsed) && parsed > 0) totalPrice += parsed;
+    } else if (raw.trim()) {
+      names.push(raw.trim());
+    }
+  }
+  return { name: names.join(", "), price: Number(totalPrice.toFixed(2)) };
+}
+
 function formatPatientDate(iso: string) {
   try {
     return new Intl.DateTimeFormat("tr-TR", {
@@ -119,6 +153,7 @@ export function BranchLedgerDashboard({
 
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [daily, setDaily] = useState<DailyBrandLedger | null>(null);
+  const [dailySales, setDailySales] = useState<SalesForm[]>([]);
   const [monthly, setMonthly] = useState<MonthlyCashLedger | null>(null);
   const [overview, setOverview] = useState<ExecutiveOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -149,9 +184,10 @@ export function BranchLedgerDashboard({
     setLoading(true);
     setError(null);
     try {
-      const [s, d, m, ov] = await Promise.all([
+      const [s, d, ds, m, ov] = await Promise.all([
         api.getDashboardSummary(token, branchId),
         api.getDailyBrandLedger(token, targetDate, branchId),
+        api.listSales(token, { saleDate: targetDate, branchId, limit: 200 }).catch(() => [] as SalesForm[]),
         api.getMonthlyCashLedger(token, {
           year: selectedYear,
           month: selectedMonth,
@@ -161,6 +197,7 @@ export function BranchLedgerDashboard({
       ]);
       setSummary(s);
       setDaily(d);
+      setDailySales(ds);
       setMonthly(m);
       setOverview(ov);
     } catch (err) {
@@ -285,135 +322,234 @@ export function BranchLedgerDashboard({
         </V3Card>
       </div>
 
-      {/* Branch-Only Monthly Cash Ledger (No Bar Chart, Only This Branch's Numbers) */}
-      <V3Card skin={skin} className="overflow-hidden">
-        <V3CardHeader
-          skin={skin}
-          icon={<Calendar className="h-4 w-4" />}
-          title={`${branchName} — Aylık Kasa Defteri`}
-          badge={<V3Badge skin={skin} tone="primary">{selectedMonthLabel}</V3Badge>}
-          action={
-            <div className="flex flex-wrap items-center gap-2">
-              <div
-                className={`inline-flex h-8.5 items-center overflow-hidden border ${t.borderStrong} ${t.surface} ${t.subRadius}`}
-              >
-                <button
-                  type="button"
-                  onClick={() => shiftMonth(-1)}
-                  className={`flex h-full w-7.5 cursor-pointer items-center justify-center ${t.muted} ${t.hover}`}
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                </button>
-                <input
-                  type="month"
-                  value={selectedMonthKey}
-                  onChange={(e) => handleMonthInput(e.target.value)}
-                  className={`h-full cursor-pointer bg-transparent px-2 font-mono text-[12.5px] font-medium ${t.text} focus:outline-none`}
-                />
-                <button
-                  type="button"
-                  disabled={isCurrentMonth}
-                  onClick={() => shiftMonth(1)}
-                  className={`flex h-full w-7.5 cursor-pointer items-center justify-center ${t.muted} ${t.hover} disabled:opacity-30`}
-                >
-                  <ChevronRight className="h-4 w-4" />
-                </button>
-              </div>
-              {!isCurrentMonth && (
-                <V3Button
-                  skin={skin}
-                  size="xs"
-                  variant="secondary"
-                  onClick={() => {
-                    setSelectedYear(now.getFullYear());
-                    setSelectedMonth(now.getMonth() + 1);
-                  }}
-                >
-                  Bu Ay
-                </V3Button>
-              )}
-              <V3Segmented<"last3" | "last7" | "all">
-                skin={skin}
-                value={dayFilter}
-                onChange={setDayFilter}
-                options={[
-                  { value: "last3", label: "Son 3 Gün" },
-                  { value: "last7", label: "Son 7 Gün" },
-                  { value: "all", label: "Tüm Ay" },
-                ]}
-              />
-            </div>
-          }
-        />
-
-        {visibleRows.length === 0 ? (
-          <V3Empty
+      {/* Side-by-Side: Aylık Kasa Defteri (Left) + Günlük Kasa Defteri (Right) */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+        <V3Card skin={skin} className="overflow-hidden xl:col-span-5">
+          <V3CardHeader
             skin={skin}
-            icon={<Calendar className="h-5 w-5" />}
-            title={`${branchName} · ${selectedMonthLabel} için satış yok`}
-          />
-        ) : (
-          <div className="max-h-96 overflow-auto">
-            <table className="w-full text-[13.5px]">
-              <thead className="sticky top-0 z-10">
-                <tr className={`border-b ${t.borderStrong} text-[12px] font-bold uppercase tracking-[0.04em]`}>
-                  <th className={`px-5 py-3 text-left ${t.surface} ${t.text}`}>TARİH</th>
-                  <th className={`px-4 py-3 text-left ${t.surface} ${t.faint}`}>İŞLEM</th>
-                  <th className={`px-4 py-3 text-right ${t.surface} ${t.faint}`}>NAKİT</th>
-                  <th className={`px-4 py-3 text-right ${t.surface} ${t.faint}`}>KART</th>
-                  <th className={`px-5 py-3 text-right ${branchColHead}`}>{branchName} TOPLAM</th>
-                </tr>
-              </thead>
-              <tbody className={`divide-y ${t.border}`}>
-                {visibleRows.map((r) => (
-                  <tr
-                    key={r.sale_date}
-                    onClick={() => setTargetDate(r.sale_date)}
-                    className={`cursor-pointer transition-colors ${t.hover} ${
-                      r.transaction_count === 0 ? "opacity-50" : ""
-                    }`}
+            icon={<Calendar className="h-4 w-4" />}
+            title="Aylık Kasa Defteri"
+            badge={<V3Badge skin={skin} tone="primary">{selectedMonthLabel}</V3Badge>}
+            action={
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  className={`inline-flex h-8 items-center overflow-hidden border ${t.borderStrong} ${t.surface} ${t.subRadius}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => shiftMonth(-1)}
+                    className={`flex h-full w-7 cursor-pointer items-center justify-center ${t.muted} ${t.hover}`}
                   >
-                    <td className={`px-5 py-2.5 font-mono text-[12.5px] font-medium ${t.text}`}>
-                      {formatDayShort(r.sale_date)}
-                    </td>
-                    <td className="px-4 py-2.5 font-mono tabular-nums">{r.transaction_count}</td>
-                    <td className={`px-4 py-2.5 text-right font-mono tabular-nums ${t.green}`}>
-                      {fmtTL(r.cash_total)}
-                    </td>
-                    <td className={`px-4 py-2.5 text-right font-mono tabular-nums ${t.accent}`}>
-                      {fmtTL(r.card_total)}
-                    </td>
-                    <td className={`px-5 py-2.5 text-right font-mono font-bold tabular-nums ${branchColCell}`}>
-                      {fmtTL(r.daily_total)}
-                    </td>
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <input
+                    type="month"
+                    value={selectedMonthKey}
+                    onChange={(e) => handleMonthInput(e.target.value)}
+                    className={`h-full cursor-pointer bg-transparent px-1.5 font-mono text-[12px] font-medium ${t.text} focus:outline-none`}
+                  />
+                  <button
+                    type="button"
+                    disabled={isCurrentMonth}
+                    onClick={() => shiftMonth(1)}
+                    className={`flex h-full w-7 cursor-pointer items-center justify-center ${t.muted} ${t.hover} disabled:opacity-30`}
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <V3Segmented<"last3" | "last7" | "all">
+                  skin={skin}
+                  value={dayFilter}
+                  onChange={setDayFilter}
+                  options={[
+                    { value: "last3", label: "3 Gün" },
+                    { value: "last7", label: "7 Gün" },
+                    { value: "all", label: "Tüm Ay" },
+                  ]}
+                />
+              </div>
+            }
+          />
+
+          {visibleRows.length === 0 ? (
+            <V3Empty
+              skin={skin}
+              icon={<Calendar className="h-5 w-5" />}
+              title={`${branchName} · ${selectedMonthLabel} için satış yok`}
+            />
+          ) : (
+            <div className="max-h-[420px] overflow-auto">
+              <table className="w-full text-[12.5px]">
+                <thead className="sticky top-0 z-10">
+                  <tr className={`border-b ${t.borderStrong} text-[11px] font-bold uppercase tracking-[0.04em]`}>
+                    <th className={`px-3.5 py-2.5 text-left ${t.surface} ${t.text}`}>TARİH</th>
+                    <th className={`px-2.5 py-2.5 text-center ${t.surface} ${t.faint}`}>ADET</th>
+                    <th className={`px-2.5 py-2.5 text-right ${t.surface} ${t.faint}`}>NAKİT</th>
+                    <th className={`px-2.5 py-2.5 text-right ${t.surface} ${t.faint}`}>KART</th>
+                    <th className={`px-3.5 py-2.5 text-right ${branchColHead}`}>TOPLAM</th>
                   </tr>
-                ))}
-              </tbody>
-              {monthly && (
-                <tfoot className={`sticky bottom-0 border-t-2 ${t.borderStrong} font-bold`}>
-                  <tr>
-                    <td className={`px-5 py-3 text-[12px] uppercase ${t.surface} ${t.text}`}>
-                      {footerTotalLabel}
-                    </td>
-                    <td className={`px-4 py-3 font-mono tabular-nums ${t.surface}`}>
-                      {visibleSummary.tx}
-                    </td>
-                    <td className={`px-4 py-3 text-right font-mono tabular-nums ${t.surface} ${t.green}`}>
-                      {fmtTL(visibleSummary.cash)}
-                    </td>
-                    <td className={`px-4 py-3 text-right font-mono tabular-nums ${t.surface} ${t.accent}`}>
-                      {fmtTL(visibleSummary.card)}
-                    </td>
-                    <td className={`px-5 py-3 text-right font-mono tabular-nums ${branchColHead}`}>
-                      {fmtTL(visibleSummary.total)}
-                    </td>
+                </thead>
+                <tbody className={`divide-y ${t.border}`}>
+                  {visibleRows.map((r) => {
+                    const isSelected = r.sale_date === targetDate;
+                    return (
+                      <tr
+                        key={r.sale_date}
+                        onClick={() => setTargetDate(r.sale_date)}
+                        className={`cursor-pointer transition-colors ${
+                          isSelected ? "bg-[#FDF6F6] dark:bg-[#26181A]" : t.hover
+                        } ${r.transaction_count === 0 && !isSelected ? "opacity-50" : ""}`}
+                      >
+                        <td
+                          className={`whitespace-nowrap px-3.5 py-2.5 font-mono text-[12px] ${
+                            isSelected ? `font-bold ${t.accent}` : `font-medium ${t.text}`
+                          }`}
+                        >
+                          {formatDayShort(r.sale_date)}
+                        </td>
+                        <td className="px-2.5 py-2.5 text-center font-mono tabular-nums">
+                          {r.transaction_count}
+                        </td>
+                        <td className={`whitespace-nowrap px-2.5 py-2.5 text-right font-mono tabular-nums ${t.green}`}>
+                          {fmtTL(r.cash_total)}
+                        </td>
+                        <td className={`whitespace-nowrap px-2.5 py-2.5 text-right font-mono tabular-nums ${t.accent}`}>
+                          {fmtTL(r.card_total)}
+                        </td>
+                        <td className={`whitespace-nowrap px-3.5 py-2.5 text-right font-mono font-bold tabular-nums ${branchColCell}`}>
+                          {fmtTL(r.daily_total)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                {monthly && (
+                  <tfoot className={`sticky bottom-0 border-t-2 ${t.borderStrong} font-bold`}>
+                    <tr>
+                      <td className={`px-3.5 py-2.5 text-[11px] uppercase ${t.surface} ${t.text}`}>
+                        {footerTotalLabel}
+                      </td>
+                      <td className={`px-2.5 py-2.5 text-center font-mono tabular-nums ${t.surface}`}>
+                        {visibleSummary.tx}
+                      </td>
+                      <td className={`whitespace-nowrap px-2.5 py-2.5 text-right font-mono tabular-nums ${t.surface} ${t.green}`}>
+                        {fmtTL(visibleSummary.cash)}
+                      </td>
+                      <td className={`whitespace-nowrap px-2.5 py-2.5 text-right font-mono tabular-nums ${t.surface} ${t.accent}`}>
+                        {fmtTL(visibleSummary.card)}
+                      </td>
+                      <td className={`whitespace-nowrap px-3.5 py-2.5 text-right font-mono tabular-nums ${branchColHead}`}>
+                        {fmtTL(visibleSummary.total)}
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+          )}
+        </V3Card>
+
+        <V3Card skin={skin} className="overflow-hidden xl:col-span-7">
+          <V3CardHeader
+            skin={skin}
+            icon={<Wallet className="h-4 w-4" />}
+            title={`${branchName} — Günlük Kasa Defteri`}
+            badge={
+              <V3Badge skin={skin} tone="neutral" mono>
+                {dailySales.filter((s) => s.status === "COMPLETED").length} işlem
+              </V3Badge>
+            }
+            action={
+              <div className="flex items-center gap-2">
+                {targetDate !== todayIso && (
+                  <V3Button skin={skin} size="xs" variant="secondary" onClick={() => setTargetDate(todayIso)}>
+                    Bugün
+                  </V3Button>
+                )}
+                <div
+                  className={`inline-flex h-8 items-center overflow-hidden border ${t.borderStrong} ${t.surface} ${t.subRadius}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setTargetDate((d) => shiftIsoDate(d, -1))}
+                    className={`flex h-full w-7 cursor-pointer items-center justify-center ${t.muted} ${t.hover}`}
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <span className={`px-2.5 font-mono text-[12px] font-medium ${t.text}`}>
+                    {formatDayShort(targetDate)}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={targetDate >= todayIso}
+                    onClick={() => setTargetDate((d) => shiftIsoDate(d, 1))}
+                    className={`flex h-full w-7 cursor-pointer items-center justify-center ${t.muted} ${t.hover} disabled:opacity-30`}
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            }
+          />
+          {dailySales.length === 0 ? (
+            <V3Empty
+              skin={skin}
+              icon={<Wallet className="h-5 w-5" />}
+              title={`${formatDayShort(targetDate)} tarihinde satış kaydı yok`}
+            />
+          ) : (
+            <div className="max-h-[420px] overflow-auto">
+              <table className="w-full text-[12.5px]">
+                <thead className={`sticky top-0 z-10 border-b ${t.borderStrong} ${t.surface}`}>
+                  <tr className={`text-[11px] font-bold uppercase ${t.faint}`}>
+                    <th className="whitespace-nowrap px-3.5 py-2.5 text-left">Saat</th>
+                    <th className="whitespace-nowrap px-3 py-2.5 text-left">Hasta</th>
+                    <th className="whitespace-nowrap px-3 py-2.5 text-left">Cam</th>
+                    <th className="whitespace-nowrap px-3 py-2.5 text-right">Cam Fiyatı</th>
+                    <th className="whitespace-nowrap px-3 py-2.5 text-right">Nakit</th>
+                    <th className="whitespace-nowrap px-3 py-2.5 text-right">Kart</th>
+                    <th className={`whitespace-nowrap px-3.5 py-2.5 text-right ${t.text}`}>Toplam</th>
                   </tr>
-                </tfoot>
-              )}
-            </table>
-          </div>
-        )}
-      </V3Card>
+                </thead>
+                <tbody className={`divide-y ${t.border}`}>
+                  {dailySales.map((s) => {
+                    const lens = parseSaleLens(s);
+                    return (
+                      <tr
+                        key={s.id}
+                        className={`${t.hover} ${s.status === "CANCELLED" ? "opacity-50 line-through" : ""}`}
+                      >
+                        <td className={`whitespace-nowrap px-3.5 py-2.5 font-mono text-[11.5px] ${t.faint}`}>
+                          {formatTimeOnly(s.created_at)}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className={`font-medium ${t.text}`}>{s.customer_name}</div>
+                          <div className={`font-mono text-[10.5px] ${t.faint}`}>{s.form_no}</div>
+                        </td>
+                        <td className={`px-3 py-2.5 text-[12px] ${t.text}`}>
+                          {lens.name || <span className={t.faint}>—</span>}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono tabular-nums">
+                          {lens.price > 0 ? fmtTL(lens.price) : <span className={t.faint}>—</span>}
+                        </td>
+                        <td className={`whitespace-nowrap px-3 py-2.5 text-right font-mono tabular-nums ${t.green}`}>
+                          {fmtTL(s.cash_amount)}
+                        </td>
+                        <td className={`whitespace-nowrap px-3 py-2.5 text-right font-mono tabular-nums ${t.accent}`}>
+                          {fmtTL(s.card_amount)}
+                        </td>
+                        <td className={`whitespace-nowrap px-3.5 py-2.5 text-right font-mono font-bold tabular-nums ${t.text}`}>
+                          {fmtTL(s.total_amount)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </V3Card>
+      </div>
 
       {/* Günlük Marka Kasa Defteri — Only This Branch */}
       <V3Card skin={skin} className="overflow-hidden">

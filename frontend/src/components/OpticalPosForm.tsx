@@ -80,18 +80,34 @@ function fmtTrDateLabel(iso: string): string {
   }
 }
 
-function fmtSaleDateTime(iso: string): string {
+function fmtSaleTime(iso: string): string {
   try {
     return new Intl.DateTimeFormat("tr-TR", {
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
       hour: "2-digit",
       minute: "2-digit",
     }).format(new Date(iso));
   } catch {
-    return iso;
+    return "";
   }
+}
+
+function parseSaleLens(sale: SalesForm): { name: string; price: number } {
+  const rawItems = sale.items.map((it) => it.lens_info).filter((v): v is string => Boolean(v));
+  if (rawItems.length === 0) return { name: "", price: 0 };
+  const names: string[] = [];
+  let totalPrice = 0;
+  for (const raw of rawItems) {
+    const m = raw.match(/^(.*?)\s*\(₺\s*([\d.,]+)\)\s*$/);
+    if (m) {
+      if (m[1].trim()) names.push(m[1].trim());
+      const normalized = m[2].replace(/\./g, "").replace(",", ".");
+      const parsed = Number(normalized);
+      if (Number.isFinite(parsed) && parsed > 0) totalPrice += parsed;
+    } else if (raw.trim()) {
+      names.push(raw.trim());
+    }
+  }
+  return { name: names.join(", "), price: Number(totalPrice.toFixed(2)) };
 }
 
 const EMPTY_RX: PrescriptionData = {
@@ -195,22 +211,71 @@ export function OpticalPosForm({
   // Daily date filter for Son Satışlar
   const todayIso = useMemo(() => getTodayIso(), []);
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayIso());
-  const [calendarOpen, setCalendarOpen] = useState(true);
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const calendarPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!calendarOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (calendarPopoverRef.current && !calendarPopoverRef.current.contains(e.target as Node)) {
+        setCalendarOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCalendarOpen(false);
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [calendarOpen]);
 
   // Cancel sale modal
   const [cancelTarget, setCancelTarget] = useState<SalesForm | null>(null);
   const [cancelReason, setCancelReason] = useState("Hasta iadesi");
   const [cancelBusy, setCancelBusy] = useState(false);
 
-  // Edit sale modal
+  // Edit sale inline state
   const [editTarget, setEditTarget] = useState<SalesForm | null>(null);
   const [editName, setEditName] = useState("");
   const [editPhone, setEditPhone] = useState("");
   const [editAddress, setEditAddress] = useState("");
+  const [editLensName, setEditLensName] = useState("");
+  const [editLensPrice, setEditLensPrice] = useState("");
   const [editCash, setEditCash] = useState("0");
   const [editCard, setEditCard] = useState("0");
   const [editNotes, setEditNotes] = useState("");
   const [editBusy, setEditBusy] = useState(false);
+
+  const dailySummary = useMemo(() => {
+    let completedCount = 0;
+    let cancelledCount = 0;
+    let cash = 0;
+    let card = 0;
+    let total = 0;
+    let lensTotal = 0;
+    for (const s of sales) {
+      if (s.status === "COMPLETED") {
+        completedCount += 1;
+        cash += Number(s.cash_amount || 0);
+        card += Number(s.card_amount || 0);
+        total += Number(s.total_amount || 0);
+        lensTotal += parseSaleLens(s).price;
+      } else {
+        cancelledCount += 1;
+      }
+    }
+    return {
+      completedCount,
+      cancelledCount,
+      cash: Number(cash.toFixed(2)),
+      card: Number(card.toFixed(2)),
+      total: Number(total.toFixed(2)),
+      lensTotal: Number(lensTotal.toFixed(2)),
+    };
+  }, [sales]);
 
   const loadSalesForDate = useCallback(
     async (dateStr: string) => {
@@ -238,10 +303,13 @@ export function OpticalPosForm({
   }, [load]);
 
   const openEditModal = (sale: SalesForm) => {
+    const parsedLens = parseSaleLens(sale);
     setEditTarget(sale);
     setEditName(sale.customer_name);
     setEditPhone(sale.customer_phone || "");
     setEditAddress(sale.customer_address || "");
+    setEditLensName(parsedLens.name);
+    setEditLensPrice(parsedLens.price > 0 ? String(parsedLens.price) : "");
     setEditCash(String(Number(sale.cash_amount || 0)));
     setEditCard(String(Number(sale.card_amount || 0)));
     setEditNotes(sale.prescription_notes || "");
@@ -251,11 +319,23 @@ export function OpticalPosForm({
     if (!editTarget || editName.trim().length < 2) return;
     setEditBusy(true);
     try {
+      const cleanLensName = editLensName.trim();
+      const parsedLensPrice = Math.max(0, Number(editLensPrice) || 0);
+      const formattedLensInfo =
+        cleanLensName && parsedLensPrice > 0
+          ? `${cleanLensName} (${fmtTL(parsedLensPrice)})`
+          : cleanLensName
+            ? cleanLensName
+            : parsedLensPrice > 0
+              ? `Cam (${fmtTL(parsedLensPrice)})`
+              : "";
+
       await api.updateSale(token, editTarget.id, {
         customer_name: editName.trim(),
         customer_phone: editPhone.trim(),
         customer_address: editAddress.trim(),
         prescription_notes: editNotes.trim(),
+        lens_info: formattedLensInfo,
         cash_amount: Math.max(0, Number(editCash) || 0),
         card_amount: Math.max(0, Number(editCard) || 0),
       });
@@ -614,38 +694,60 @@ export function OpticalPosForm({
                 skin={skin}
                 size="xs"
                 variant="secondary"
-                onClick={() => setSelectedDate(todayIso)}
+                onClick={() => {
+                  setSelectedDate(todayIso);
+                  setCalendarOpen(false);
+                }}
               >
                 Bugün
               </V3Button>
             )}
-            <div className="inline-flex h-9 items-center border border-[#DCDCDC] bg-white dark:border-[#333333] dark:bg-[#191919]">
-              <button
-                type="button"
-                title="Önceki Gün"
-                onClick={() => setSelectedDate((d) => shiftIsoDate(d, -1))}
-                className="flex h-full w-8 cursor-pointer items-center justify-center text-[#666666] transition-colors hover:bg-[#F5F5F5] hover:text-[#171717] dark:text-[#A3A3A3] dark:hover:bg-[#242424] dark:hover:text-white"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setCalendarOpen((v) => !v)}
-                title="Takvimi Göster / Gizle"
-                className="flex h-full cursor-pointer items-center gap-2 px-3 font-mono text-[12.5px] font-medium text-[#171717] transition-colors hover:bg-[#F5F5F5] dark:text-white dark:hover:bg-[#242424]"
-              >
-                <span>{fmtTrDateLabel(selectedDate)}</span>
-                <Calendar className="h-3.5 w-3.5 text-[#525252] dark:text-[#A3A3A3]" />
-              </button>
-              <button
-                type="button"
-                title="Sonraki Gün"
-                disabled={selectedDate >= todayIso}
-                onClick={() => setSelectedDate((d) => shiftIsoDate(d, 1))}
-                className="flex h-full w-8 cursor-pointer items-center justify-center text-[#666666] transition-colors hover:bg-[#F5F5F5] hover:text-[#171717] disabled:cursor-not-allowed disabled:opacity-35 dark:text-[#A3A3A3] dark:hover:bg-[#242424] dark:hover:text-white"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
+            <div ref={calendarPopoverRef} className="relative">
+              <div className="inline-flex h-9 items-center border border-[#DCDCDC] bg-white dark:border-[#333333] dark:bg-[#191919]">
+                <button
+                  type="button"
+                  title="Önceki Gün"
+                  onClick={() => setSelectedDate((d) => shiftIsoDate(d, -1))}
+                  className="flex h-full w-8 cursor-pointer items-center justify-center text-[#666666] transition-colors hover:bg-[#F5F5F5] hover:text-[#171717] dark:text-[#A3A3A3] dark:hover:bg-[#242424] dark:hover:text-white"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCalendarOpen((v) => !v)}
+                  title="Takvimi Aç / Kapat"
+                  className={`flex h-full cursor-pointer items-center gap-2 px-3 font-mono text-[12.5px] font-medium transition-colors ${
+                    calendarOpen
+                      ? "bg-[#F5F5F5] text-[#C72232] dark:bg-[#242424] dark:text-[#FF5A68]"
+                      : "text-[#171717] hover:bg-[#F5F5F5] dark:text-white dark:hover:bg-[#242424]"
+                  }`}
+                >
+                  <span>{fmtTrDateLabel(selectedDate)}</span>
+                  <Calendar className="h-3.5 w-3.5 opacity-75" />
+                </button>
+                <button
+                  type="button"
+                  title="Sonraki Gün"
+                  disabled={selectedDate >= todayIso}
+                  onClick={() => setSelectedDate((d) => shiftIsoDate(d, 1))}
+                  className="flex h-full w-8 cursor-pointer items-center justify-center text-[#666666] transition-colors hover:bg-[#F5F5F5] hover:text-[#171717] disabled:cursor-not-allowed disabled:opacity-35 dark:text-[#A3A3A3] dark:hover:bg-[#242424] dark:hover:text-white"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+
+              {calendarOpen && (
+                <div className="absolute right-0 top-full z-30 mt-2 drop-shadow-lg">
+                  <MiniCalendar
+                    selectedDate={selectedDate}
+                    todayIso={todayIso}
+                    onSelectDate={(iso) => {
+                      setSelectedDate(iso);
+                      setCalendarOpen(false);
+                    }}
+                  />
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1326,9 +1428,8 @@ export function OpticalPosForm({
           </V3Card>
         </form>
       ) : (
-        /* Recent Sales History (Günlük Satışlar + Mini Takvim) */
-        <div className="flex flex-col items-start gap-5 lg:flex-row">
-          <V3Card skin={skin} className="w-full min-w-0 flex-1 overflow-hidden">
+        /* Recent Sales History (Günlük Kasa Defteri — Full-Width Zero-Scroll Layout) */
+        <div className="overflow-hidden border border-[#E5E5E5] bg-white dark:border-[#2A2A2A] dark:bg-[#191919]">
             {sales.length === 0 ? (
               <V3Empty
                 skin={skin}
@@ -1336,23 +1437,25 @@ export function OpticalPosForm({
                 title={`${fmtTrDateLabel(selectedDate)} tarihinde satış kaydı yok`}
               />
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[740px] text-[13.5px]">
-                  <thead className={`border-b ${t.border} ${t.subtle}`}>
-                    <tr className={`text-left text-[12px] font-semibold ${t.faint}`}>
-                      <th className="whitespace-nowrap px-4 py-3 sm:px-5">Form No</th>
-                      <th className="whitespace-nowrap px-4 py-3">Tarih / Saat</th>
-                      <th className="whitespace-nowrap px-4 py-3">Hasta</th>
-                      <th className="whitespace-nowrap px-4 py-3">Personel</th>
-                      <th className="whitespace-nowrap px-4 py-3 text-right">Nakit</th>
-                      <th className="whitespace-nowrap px-4 py-3 text-right">Kart</th>
-                      <th className="whitespace-nowrap px-4 py-3 text-right">Toplam</th>
-                      <th className="whitespace-nowrap px-4 py-3 text-right sm:px-5">İşlem</th>
+              <div className="w-full overflow-x-auto">
+                <table className="w-full border-collapse text-[12.5px]">
+                  <thead className="border-b border-[#E5E5E5] bg-[#FAFAFA] dark:border-[#2A2A2A] dark:bg-[#141414]">
+                    <tr className="text-left text-[10.5px] font-semibold uppercase tracking-[0.05em] text-[#737373] dark:text-[#9CA3AF]">
+                      <th className="whitespace-nowrap px-3 py-2.5 pl-4">Form / Saat</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">Hasta</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">Cam</th>
+                      <th className="whitespace-nowrap px-3 py-2.5 text-right">Cam Fiyatı</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">Personel</th>
+                      <th className="whitespace-nowrap px-3 py-2.5 text-right">Nakit</th>
+                      <th className="whitespace-nowrap px-3 py-2.5 text-right">Kart</th>
+                      <th className="whitespace-nowrap px-3 py-2.5 text-right">Toplam</th>
+                      <th className="whitespace-nowrap px-3 py-2.5 pr-4 text-right">İşlem</th>
                     </tr>
                   </thead>
-                  <tbody className={`divide-y ${t.border}`}>
+                  <tbody className="divide-y divide-[#EFEFEF] dark:divide-[#242424]">
                     {sales.map((s) => {
                       const isEditing = editTarget?.id === s.id;
+                      const parsedLens = parseSaleLens(s);
                       const handleRowKeyDown = (e: React.KeyboardEvent) => {
                         if (e.key === "Enter") {
                           e.preventDefault();
@@ -1366,17 +1469,21 @@ export function OpticalPosForm({
                       return (
                         <tr
                           key={s.id}
-                          className={`${
+                          className={`transition-colors ${
                             isEditing
                               ? "bg-[#FDF6F6] dark:bg-[#241618]"
-                              : t.hover
+                              : "hover:bg-[#FAFAFA] dark:hover:bg-[#202020]"
                           } ${s.status === "CANCELLED" ? "opacity-55" : ""}`}
                         >
-                          <td className={`whitespace-nowrap px-4 py-3 font-mono text-[12px] sm:px-5 ${t.muted}`}>{s.form_no}</td>
-                          <td className={`whitespace-nowrap px-4 py-3 font-mono text-[12px] tabular-nums ${t.muted}`}>
-                            {fmtSaleDateTime(s.created_at)}
+                          <td className="whitespace-nowrap px-3 py-2.5 pl-4 align-middle">
+                            <div className={`font-mono text-[11.5px] font-semibold ${t.text}`}>
+                              {s.form_no}
+                            </div>
+                            <div className={`font-mono text-[11px] tabular-nums ${t.faint}`}>
+                              {fmtSaleTime(s.created_at)}
+                            </div>
                           </td>
-                          <td className={`px-4 py-2.5 font-medium ${t.text}`}>
+                          <td className={`px-3 py-2.5 align-middle font-medium ${t.text}`}>
                             {isEditing ? (
                               <div className="space-y-1">
                                 <input
@@ -1385,43 +1492,64 @@ export function OpticalPosForm({
                                   onKeyDown={handleRowKeyDown}
                                   placeholder="Hasta Adı Soyadı"
                                   autoFocus
-                                  className={`h-7.5 w-full min-w-[140px] rounded-[6px] border ${t.borderStrong} ${t.surface} px-2 text-[12.5px] font-medium ${t.text} focus:outline-none focus:ring-2 ${t.accentRing}/30`}
+                                  className={`h-7 w-full min-w-[110px] rounded-[5px] border ${t.borderStrong} ${t.surface} px-2 text-[12px] font-medium ${t.text} focus:outline-none focus:ring-2 ${t.accentRing}/30`}
                                 />
                                 <input
                                   value={editPhone}
                                   onChange={(e) => setEditPhone(e.target.value)}
                                   onKeyDown={handleRowKeyDown}
                                   placeholder="Telefon"
-                                  className={`h-7 w-full min-w-[140px] rounded-[6px] border ${t.border} ${t.surface} px-2 font-mono text-[11px] ${t.muted} focus:outline-none focus:ring-2 ${t.accentRing}/30`}
+                                  className={`h-6.5 w-full min-w-[110px] rounded-[5px] border ${t.border} ${t.surface} px-2 font-mono text-[11px] ${t.muted} focus:outline-none focus:ring-2 ${t.accentRing}/30`}
                                 />
                               </div>
                             ) : (
                               <>
-                                <div>{s.customer_name}</div>
+                                <div className="leading-snug">{s.customer_name}</div>
                                 {s.customer_phone && (
                                   <div className={`font-mono text-[11px] ${t.faint}`}>
                                     {s.customer_phone}
                                   </div>
                                 )}
-                                {s.items.some((it) => it.lens_info) && (
-                                  <div className="mt-0.5 flex flex-wrap gap-1">
-                                    {s.items
-                                      .filter((it) => it.lens_info)
-                                      .map((it) => (
-                                        <span
-                                          key={it.id}
-                                          className="inline-block rounded-[4px] bg-[#F5F5F5] px-1.5 py-0.5 font-mono text-[10.5px] text-[#525252] dark:bg-[#262626] dark:text-[#CCCCCC]"
-                                        >
-                                          Cam: {it.lens_info}
-                                        </span>
-                                      ))}
-                                  </div>
-                                )}
                               </>
                             )}
                           </td>
-                          <td className={`px-4 py-3 text-[12.5px] ${t.muted}`}>{s.staff_name}</td>
-                          <td className={`px-4 py-2.5 text-right font-mono tabular-nums ${t.green}`}>
+                          <td className={`px-3 py-2.5 align-middle text-[12px] ${t.text}`}>
+                            {isEditing ? (
+                              <input
+                                value={editLensName}
+                                onChange={(e) => setEditLensName(e.target.value)}
+                                onKeyDown={handleRowKeyDown}
+                                placeholder="Cam adı"
+                                className={`h-7.5 w-full min-w-[95px] rounded-[5px] border ${t.borderStrong} ${t.surface} px-2 text-[12px] font-medium ${t.text} focus:outline-none focus:ring-2 ${t.accentRing}/30`}
+                              />
+                            ) : parsedLens.name ? (
+                              <span className="font-medium leading-snug">{parsedLens.name}</span>
+                            ) : (
+                              <span className={t.faint}>—</span>
+                            )}
+                          </td>
+                          <td className={`whitespace-nowrap px-3 py-2.5 text-right align-middle font-mono tabular-nums ${t.text}`}>
+                            {isEditing ? (
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                value={editLensPrice}
+                                onChange={(e) => setEditLensPrice(e.target.value)}
+                                onKeyDown={handleRowKeyDown}
+                                placeholder="0"
+                                className={`h-7.5 w-[78px] rounded-[5px] border ${t.borderStrong} ${t.surface} px-1.5 text-right font-mono text-[12px] font-semibold tabular-nums ${t.text} focus:outline-none focus:ring-2 ${t.accentRing}/30`}
+                              />
+                            ) : parsedLens.price > 0 ? (
+                              <span className="font-semibold">{fmtTL(parsedLens.price)}</span>
+                            ) : (
+                              <span className={t.faint}>—</span>
+                            )}
+                          </td>
+                          <td className={`whitespace-nowrap px-3 py-2.5 align-middle text-[12px] ${t.muted}`}>
+                            {s.staff_name}
+                          </td>
+                          <td className={`whitespace-nowrap px-3 py-2.5 text-right align-middle font-mono tabular-nums ${t.green}`}>
                             {isEditing ? (
                               <input
                                 type="number"
@@ -1429,13 +1557,13 @@ export function OpticalPosForm({
                                 value={editCash}
                                 onChange={(e) => setEditCash(e.target.value)}
                                 onKeyDown={handleRowKeyDown}
-                                className={`h-8 w-24 rounded-[6px] border ${t.borderStrong} ${t.surface} px-2 text-right font-mono text-[12.5px] font-semibold tabular-nums ${t.green} focus:outline-none focus:ring-2 ${t.accentRing}/30`}
+                                className={`h-7.5 w-[78px] rounded-[5px] border ${t.borderStrong} ${t.surface} px-1.5 text-right font-mono text-[12px] font-semibold tabular-nums ${t.green} focus:outline-none focus:ring-2 ${t.accentRing}/30`}
                               />
                             ) : (
                               fmtTL(s.cash_amount)
                             )}
                           </td>
-                          <td className={`px-4 py-2.5 text-right font-mono tabular-nums ${t.accent}`}>
+                          <td className={`whitespace-nowrap px-3 py-2.5 text-right align-middle font-mono tabular-nums ${t.accent}`}>
                             {isEditing ? (
                               <input
                                 type="number"
@@ -1443,65 +1571,63 @@ export function OpticalPosForm({
                                 value={editCard}
                                 onChange={(e) => setEditCard(e.target.value)}
                                 onKeyDown={handleRowKeyDown}
-                                className={`h-8 w-24 rounded-[6px] border ${t.borderStrong} ${t.surface} px-2 text-right font-mono text-[12.5px] font-semibold tabular-nums ${t.accent} focus:outline-none focus:ring-2 ${t.accentRing}/30`}
+                                className={`h-7.5 w-[78px] rounded-[5px] border ${t.borderStrong} ${t.surface} px-1.5 text-right font-mono text-[12px] font-semibold tabular-nums ${t.accent} focus:outline-none focus:ring-2 ${t.accentRing}/30`}
                               />
                             ) : (
                               fmtTL(s.card_amount)
                             )}
                           </td>
-                          <td className={`px-4 py-3 text-right font-mono font-semibold tabular-nums ${t.text}`}>
+                          <td className={`whitespace-nowrap px-3 py-2.5 text-right align-middle font-mono font-semibold tabular-nums ${t.text}`}>
                             {isEditing
                               ? fmtTL((Number(editCash) || 0) + (Number(editCard) || 0))
                               : fmtTL(s.total_amount)}
                           </td>
-                          <td className="px-5 py-3 text-right">
+                          <td className="whitespace-nowrap px-3 py-2.5 pr-4 text-right align-middle">
                             {s.status === "COMPLETED" ? (
                               isEditing ? (
-                                <div className="inline-flex items-center justify-end gap-1.5">
-                                  <V3Button
-                                    skin={skin}
-                                    size="xs"
-                                    variant="primary"
+                                <div className="inline-flex items-center justify-end gap-1">
+                                  <button
+                                    type="button"
                                     disabled={editBusy || editName.trim().length < 2}
                                     onClick={() => void confirmEdit()}
+                                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[5px] bg-[#C72232] px-2 text-[11.5px] font-medium text-white transition-colors hover:bg-[#A61B29] disabled:opacity-45"
                                   >
-                                    <Check className="h-3 w-3" /> {editBusy ? "..." : "Kaydet"}
-                                  </V3Button>
-                                  <V3Button
-                                    skin={skin}
-                                    size="xs"
-                                    variant="secondary"
+                                    <Check className="h-3 w-3" />
+                                    {editBusy ? "..." : "Kaydet"}
+                                  </button>
+                                  <button
+                                    type="button"
                                     disabled={editBusy}
                                     onClick={() => setEditTarget(null)}
+                                    title="Vazgeç"
+                                    className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[5px] border border-[#DCDCDC] bg-white text-[#525252] transition-colors hover:bg-[#F5F5F5] dark:border-[#333333] dark:bg-[#1E1E1E] dark:text-[#D4D4D4]"
                                   >
                                     <X className="h-3 w-3" />
-                                  </V3Button>
+                                  </button>
                                 </div>
                               ) : (
                                 <div className="inline-flex items-center justify-end gap-1.5">
-                                  <V3Button
-                                    skin={skin}
-                                    size="xs"
-                                    variant="secondary"
+                                  <button
+                                    type="button"
                                     onClick={() => openEditModal(s)}
+                                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[5px] border border-[#E0E0E0] bg-white px-2 text-[11.5px] font-medium text-[#262626] transition-colors hover:border-[#C0C0C0] hover:bg-[#F5F5F5] dark:border-[#333333] dark:bg-[#222222] dark:text-[#E5E5E5] dark:hover:bg-[#2A2A2A]"
                                   >
                                     <Pencil className="h-3 w-3" /> Düzenle
-                                  </V3Button>
-                                  <V3Button
-                                    skin={skin}
-                                    size="xs"
-                                    variant="danger-soft"
+                                  </button>
+                                  <button
+                                    type="button"
                                     onClick={() => {
                                       setCancelTarget(s);
                                       setCancelReason("Hasta iadesi");
                                     }}
+                                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[5px] border border-[#F2D0D4] bg-[#FFF5F6] px-2 text-[11.5px] font-medium text-[#C72232] transition-colors hover:bg-[#FDE8EA] dark:border-[#4A2026] dark:bg-[#2A1518] dark:text-[#FF6B77] dark:hover:bg-[#3A1C20]"
                                   >
                                     <RotateCcw className="h-3 w-3" /> İptal
-                                  </V3Button>
+                                  </button>
                                 </div>
                               )
                             ) : (
-                              <V3Badge skin={skin} tone="danger" dot>
+                              <V3Badge skin={skin} tone="danger">
                                 İptal
                               </V3Badge>
                             )}
@@ -1510,20 +1636,30 @@ export function OpticalPosForm({
                       );
                     })}
                   </tbody>
+                  <tfoot className="border-t-2 border-[#171717] bg-[#FAFAFA] dark:border-[#525252] dark:bg-[#141414]">
+                    <tr className="text-[12px] font-semibold">
+                      <td colSpan={3} className="px-3 py-2.5 pl-4 text-[11px] uppercase tracking-[0.05em] text-[#171717] dark:text-white">
+                        Günlük Toplam ({dailySummary.completedCount} işlem)
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono tabular-nums text-[#171717] dark:text-white">
+                        {dailySummary.lensTotal > 0 ? fmtTL(dailySummary.lensTotal) : "—"}
+                      </td>
+                      <td className="px-3 py-2.5" />
+                      <td className={`whitespace-nowrap px-3 py-2.5 text-right font-mono tabular-nums ${t.green}`}>
+                        {fmtTL(dailySummary.cash)}
+                      </td>
+                      <td className={`whitespace-nowrap px-3 py-2.5 text-right font-mono tabular-nums ${t.accent}`}>
+                        {fmtTL(dailySummary.card)}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono tabular-nums text-[#171717] dark:text-white">
+                        {fmtTL(dailySummary.total)}
+                      </td>
+                      <td className="px-3 py-2.5 pr-4" />
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
             )}
-          </V3Card>
-
-          {calendarOpen && (
-            <div className="flex w-full shrink-0 justify-center lg:block lg:w-auto">
-              <MiniCalendar
-                selectedDate={selectedDate}
-                todayIso={todayIso}
-                onSelectDate={(iso) => setSelectedDate(iso)}
-              />
-            </div>
-          )}
         </div>
       )}
 

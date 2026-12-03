@@ -42,6 +42,44 @@ function formatDayShort(iso: string) {
   return `${String(d).padStart(2, "0")}.${String(m).padStart(2, "0")}.${String(y).slice(-2)}`;
 }
 
+function shiftIsoDate(iso: string, deltaDays: number) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(y, m - 1, d + deltaDays);
+  const yy = dt.getFullYear();
+  const mm = String(dt.getMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+
+function formatTimeOnly(iso: string) {
+  try {
+    return new Intl.DateTimeFormat("tr-TR", {
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(new Date(iso));
+  } catch {
+    return "—";
+  }
+}
+
+function parseSaleLens(sale: SalesForm): { name: string; price: number } {
+  const rawItems = sale.items.map((it) => it.lens_info).filter((v): v is string => Boolean(v));
+  if (rawItems.length === 0) return { name: "", price: 0 };
+  const names: string[] = [];
+  let totalPrice = 0;
+  for (const raw of rawItems) {
+    const m = raw.match(/^(.*?)\s*\(₺\s*([\d.,]+)\)\s*$/);
+    if (m) {
+      if (m[1].trim()) names.push(m[1].trim());
+      const parsed = Number(m[2].replace(/\./g, "").replace(",", "."));
+      if (Number.isFinite(parsed) && parsed > 0) totalPrice += parsed;
+    } else if (raw.trim()) {
+      names.push(raw.trim());
+    }
+  }
+  return { name: names.join(", "), price: Number(totalPrice.toFixed(2)) };
+}
+
 function formatPatientDate(iso: string) {
   try {
     return new Intl.DateTimeFormat("tr-TR", {
@@ -627,6 +665,7 @@ export function AtelierBranchLedgerPage({
 
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [daily, setDaily] = useState<DailyBrandLedger | null>(null);
+  const [dailySales, setDailySales] = useState<SalesForm[]>([]);
   const [monthly, setMonthly] = useState<MonthlyCashLedger | null>(null);
   const [overview, setOverview] = useState<ExecutiveOverview | null>(null);
   const [loading, setLoading] = useState(false);
@@ -646,14 +685,16 @@ export function AtelierBranchLedgerPage({
     if (!isAdmin) return;
     setLoading(true);
     try {
-      const [s, d, m, ov] = await Promise.all([
+      const [s, d, ds, m, ov] = await Promise.all([
         api.getDashboardSummary(token, branchId),
         api.getDailyBrandLedger(token, targetDate, branchId),
+        api.listSales(token, { saleDate: targetDate, branchId, limit: 200 }).catch(() => [] as SalesForm[]),
         api.getMonthlyCashLedger(token, { year: selectedYear, month: selectedMonth, branchId }),
         api.getExecutiveOverview(token, branchId),
       ]);
       setSummary(s);
       setDaily(d);
+      setDailySales(ds);
       setMonthly(m);
       setOverview(ov);
     } finally {
@@ -687,6 +728,20 @@ export function AtelierBranchLedgerPage({
       ),
     [visibleRows]
   );
+
+  const dailyCompletedTotals = useMemo(() => {
+    return dailySales
+      .filter((s) => s.status === "COMPLETED")
+      .reduce(
+        (acc, s) => ({
+          count: acc.count + 1,
+          cash: acc.cash + Number(s.cash_amount || 0),
+          card: acc.card + Number(s.card_amount || 0),
+          total: acc.total + Number(s.total_amount || 0),
+        }),
+        { count: 0, cash: 0, card: 0, total: 0 }
+      );
+  }, [dailySales]);
 
   const footerTotalLabel =
     dayFilter === "last3"
@@ -766,125 +821,268 @@ export function AtelierBranchLedgerPage({
         </div>
       </div>
 
-      {/* Section 01: Branch-Only Monthly Ledger */}
-      <AtelierSection
-        index="01"
-        title={`${branchName} · Aylık Kasa Defteri`}
-        meta={selectedMonthLabel}
-        action={
-          <div className="flex flex-wrap items-center gap-4">
-            <div className="inline-flex h-8 items-center border border-[#DCDCDC] bg-white dark:border-[#333333] dark:bg-[#191919]">
-              <button
-                type="button"
-                onClick={() => shiftMonth(-1)}
-                className="flex h-full w-7 cursor-pointer items-center justify-center text-[#878787] hover:text-[#171717]"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </button>
-              <input
-                type="month"
-                value={selectedMonthKey}
-                onChange={(e) => {
-                  const [y, m] = e.target.value.split("-").map(Number);
-                  if (y >= 2020 && m >= 1 && m <= 12) {
-                    setSelectedYear(y);
-                    setSelectedMonth(m);
-                  }
-                }}
-                className="h-full cursor-pointer bg-transparent px-2 font-mono text-[12px] focus:outline-none"
+      {/* Section 01 & 02 Side-by-Side: Aylık Kasa Defteri (Left) + Günlük Kasa Defteri (Right) */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+        <AtelierSection
+          index="01"
+          title="Aylık Kasa Defteri"
+          meta={selectedMonthLabel}
+          className="xl:col-span-5"
+          action={
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="inline-flex h-7.5 items-center border border-[#DCDCDC] bg-white dark:border-[#333333] dark:bg-[#191919]">
+                <button
+                  type="button"
+                  onClick={() => shiftMonth(-1)}
+                  className="flex h-full w-6.5 cursor-pointer items-center justify-center text-[#878787] hover:text-[#171717]"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <input
+                  type="month"
+                  value={selectedMonthKey}
+                  onChange={(e) => {
+                    const [y, m] = e.target.value.split("-").map(Number);
+                    if (y >= 2020 && m >= 1 && m <= 12) {
+                      setSelectedYear(y);
+                      setSelectedMonth(m);
+                    }
+                  }}
+                  className="h-full cursor-pointer bg-transparent px-1.5 font-mono text-[11.5px] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={isCurrentMonth}
+                  onClick={() => shiftMonth(1)}
+                  className="flex h-full w-6.5 cursor-pointer items-center justify-center text-[#878787] disabled:opacity-30"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <AtelierUnderlineTabs
+                value={dayFilter}
+                onChange={setDayFilter}
+                options={[
+                  { value: "last3", label: "3 Gün" },
+                  { value: "last7", label: "7 Gün" },
+                  { value: "all", label: "Tüm Ay" },
+                ]}
               />
-              <button
-                type="button"
-                disabled={isCurrentMonth}
-                onClick={() => shiftMonth(1)}
-                className="flex h-full w-7 cursor-pointer items-center justify-center text-[#878787] disabled:opacity-30"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
             </div>
-            <AtelierUnderlineTabs
-              value={dayFilter}
-              onChange={setDayFilter}
-              options={[
-                { value: "last3", label: "Son 3 Gün" },
-                { value: "last7", label: "Son 7 Gün" },
-                { value: "all", label: "Tüm Ay" },
-              ]}
-            />
-          </div>
-        }
-      >
-        <div className="max-h-96 overflow-auto">
-          <table className="w-full text-[13px]">
-            <thead className="sticky top-0 z-10 border-b border-[#DCDCDC] bg-white font-mono text-[11px] font-bold uppercase dark:border-[#303030] dark:bg-[#191919]">
-              <tr>
-                <th className="px-5 py-3 text-left text-[#878787]">TARİH</th>
-                <th className="px-4 py-3 text-left text-[#878787]">İŞLEM</th>
-                <th className="px-4 py-3 text-right text-[#878787]">NAKİT</th>
-                <th className="px-4 py-3 text-right text-[#878787]">KART</th>
-                <th
-                  className={`px-5 py-3 text-right ${
-                    isAtakum
-                      ? "bg-[#F9EFEF] text-[#7D1823] dark:bg-[#2B191B] dark:text-[#F2B3BA]"
-                      : "bg-[#F5F5F5] text-[#292524] dark:bg-[#232323] dark:text-[#E5E5E5]"
-                  }`}
-                >
-                  {branchName} TOPLAM
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#EFEFEF] dark:divide-[#242424]">
-              {visibleRows.map((r) => (
-                <tr
-                  key={r.sale_date}
-                  onClick={() => setTargetDate(r.sale_date)}
-                  className={`cursor-pointer hover:bg-[#FAFAFA] dark:hover:bg-[#202020] ${
-                    r.transaction_count === 0 ? "opacity-55" : ""
-                  }`}
-                >
-                  <td className="px-5 py-2.5 font-mono text-[12.5px] font-medium">
-                    {formatDayShort(r.sale_date)}
-                  </td>
-                  <td className="px-4 py-2.5 font-mono">{r.transaction_count}</td>
-                  <td className="px-4 py-2.5 text-right font-mono">{fmtTL(r.cash_total)}</td>
-                  <td className="px-4 py-2.5 text-right font-mono">{fmtTL(r.card_total)}</td>
-                  <td
-                    className={`px-5 py-2.5 text-right font-mono font-bold ${
+          }
+        >
+          <div className="max-h-[420px] overflow-auto">
+            <table className="w-full text-[12.5px]">
+              <thead className="sticky top-0 z-10 border-b border-[#DCDCDC] bg-white font-mono text-[10.5px] font-bold uppercase dark:border-[#303030] dark:bg-[#191919]">
+                <tr>
+                  <th className="px-3.5 py-2.5 text-left text-[#878787]">TARİH</th>
+                  <th className="px-2.5 py-2.5 text-center text-[#878787]">ADET</th>
+                  <th className="px-2.5 py-2.5 text-right text-[#878787]">NAKİT</th>
+                  <th className="px-2.5 py-2.5 text-right text-[#878787]">KART</th>
+                  <th
+                    className={`px-3.5 py-2.5 text-right ${
                       isAtakum
-                        ? "bg-[#FDF8F8] text-[#7D1823] dark:bg-[#241618] dark:text-[#F4BEC4]"
-                        : "bg-[#FAFAFA] text-[#292524] dark:bg-[#1E1E1E] dark:text-[#D4D4D4]"
+                        ? "bg-[#F9EFEF] text-[#7D1823] dark:bg-[#2B191B] dark:text-[#F2B3BA]"
+                        : "bg-[#F5F5F5] text-[#292524] dark:bg-[#232323] dark:text-[#E5E5E5]"
                     }`}
                   >
-                    {fmtTL(r.daily_total)}
+                    TOPLAM
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EFEFEF] dark:divide-[#242424]">
+                {visibleRows.map((r) => {
+                  const isSelected = r.sale_date === targetDate;
+                  return (
+                    <tr
+                      key={r.sale_date}
+                      onClick={() => setTargetDate(r.sale_date)}
+                      className={`cursor-pointer transition-colors ${
+                        isSelected
+                          ? "bg-[#FDF6F6] dark:bg-[#26181A]"
+                          : "hover:bg-[#FAFAFA] dark:hover:bg-[#202020]"
+                      } ${r.transaction_count === 0 && !isSelected ? "opacity-55" : ""}`}
+                    >
+                      <td
+                        className={`whitespace-nowrap px-3.5 py-2.5 font-mono text-[12px] ${
+                          isSelected
+                            ? "border-l-2 border-l-[#C72232] font-bold text-[#C72232]"
+                            : "font-medium"
+                        }`}
+                      >
+                        {formatDayShort(r.sale_date)}
+                      </td>
+                      <td className="px-2.5 py-2.5 text-center font-mono">{r.transaction_count}</td>
+                      <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono">
+                        {fmtTL(r.cash_total)}
+                      </td>
+                      <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono">
+                        {fmtTL(r.card_total)}
+                      </td>
+                      <td
+                        className={`whitespace-nowrap px-3.5 py-2.5 text-right font-mono font-bold ${
+                          isAtakum
+                            ? "bg-[#FDF8F8] text-[#7D1823] dark:bg-[#241618] dark:text-[#F4BEC4]"
+                            : "bg-[#FAFAFA] text-[#292524] dark:bg-[#1E1E1E] dark:text-[#D4D4D4]"
+                        }`}
+                      >
+                        {fmtTL(r.daily_total)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+              <tfoot className="sticky bottom-0 border-t-2 border-[#171717] bg-white font-bold dark:border-[#444444] dark:bg-[#191919]">
+                <tr>
+                  <td className="px-3.5 py-2.5 font-mono text-[10.5px] uppercase">{footerTotalLabel}</td>
+                  <td className="px-2.5 py-2.5 text-center font-mono">{visibleSummary.tx}</td>
+                  <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono">
+                    {fmtTL(visibleSummary.cash)}
+                  </td>
+                  <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono">
+                    {fmtTL(visibleSummary.card)}
+                  </td>
+                  <td
+                    className={`whitespace-nowrap px-3.5 py-2.5 text-right font-mono ${
+                      isAtakum
+                        ? "bg-[#F9EFEF] text-[#7D1823] dark:bg-[#2B191B] dark:text-[#F2B3BA]"
+                        : "bg-[#F5F5F5] text-[#292524] dark:bg-[#232323] dark:text-[#E5E5E5]"
+                    }`}
+                  >
+                    {fmtTL(visibleSummary.total)}
                   </td>
                 </tr>
-              ))}
-            </tbody>
-            <tfoot className="sticky bottom-0 border-t-2 border-[#171717] bg-white font-bold dark:border-[#444444] dark:bg-[#191919]">
-              <tr>
-                <td className="px-5 py-3 font-mono text-[11.5px] uppercase">{footerTotalLabel}</td>
-                <td className="px-4 py-3 font-mono">{visibleSummary.tx}</td>
-                <td className="px-4 py-3 text-right font-mono">{fmtTL(visibleSummary.cash)}</td>
-                <td className="px-4 py-3 text-right font-mono">{fmtTL(visibleSummary.card)}</td>
-                <td
-                  className={`px-5 py-3 text-right font-mono ${
-                    isAtakum
-                      ? "bg-[#F9EFEF] text-[#7D1823] dark:bg-[#2B191B] dark:text-[#F2B3BA]"
-                      : "bg-[#F5F5F5] text-[#292524] dark:bg-[#232323] dark:text-[#E5E5E5]"
-                  }`}
-                >
-                  {fmtTL(visibleSummary.total)}
-                </td>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
-      </AtelierSection>
+              </tfoot>
+            </table>
+          </div>
+        </AtelierSection>
 
-      {/* Section 02 & 03: Daily Brand Sales & Branch Stock */}
-      <div className="grid grid-cols-1 gap-7 xl:grid-cols-12">
         <AtelierSection
           index="02"
+          title={`${branchName} · Günlük Kasa Defteri`}
+          meta={`${dailyCompletedTotals.count} işlem`}
+          className="xl:col-span-7"
+          action={
+            <div className="flex items-center gap-2">
+              {targetDate !== todayIso && (
+                <AtelierButton size="xs" variant="outline" onClick={() => setTargetDate(todayIso)}>
+                  Bugün
+                </AtelierButton>
+              )}
+              <div className="inline-flex h-7.5 items-center border border-[#DCDCDC] bg-white dark:border-[#333333] dark:bg-[#191919]">
+                <button
+                  type="button"
+                  title="Önceki Gün"
+                  onClick={() => setTargetDate((d) => shiftIsoDate(d, -1))}
+                  className="flex h-full w-6.5 cursor-pointer items-center justify-center text-[#878787] hover:text-[#171717]"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <span className="px-2.5 font-mono text-[11.5px] font-medium">
+                  {formatDayShort(targetDate)}
+                </span>
+                <button
+                  type="button"
+                  title="Sonraki Gün"
+                  disabled={targetDate >= todayIso}
+                  onClick={() => setTargetDate((d) => shiftIsoDate(d, 1))}
+                  className="flex h-full w-6.5 cursor-pointer items-center justify-center text-[#878787] disabled:opacity-30"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          }
+        >
+          <div className="max-h-[420px] overflow-auto">
+            <table className="w-full text-[12.5px]">
+              <thead className="sticky top-0 z-10 border-b border-[#DCDCDC] bg-white font-mono text-[10.5px] font-bold uppercase text-[#878787] dark:border-[#303030] dark:bg-[#191919]">
+                <tr>
+                  <th className="whitespace-nowrap px-3.5 py-2.5 text-left">Saat</th>
+                  <th className="whitespace-nowrap px-3 py-2.5 text-left">Hasta</th>
+                  <th className="whitespace-nowrap px-3 py-2.5 text-left">Cam</th>
+                  <th className="whitespace-nowrap px-3 py-2.5 text-right">Cam Fiyatı</th>
+                  <th className="whitespace-nowrap px-3 py-2.5 text-right">Nakit</th>
+                  <th className="whitespace-nowrap px-3 py-2.5 text-right">Kart</th>
+                  <th className="whitespace-nowrap px-3.5 py-2.5 text-right text-[#171717] dark:text-white">
+                    Toplam
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EFEFEF] dark:divide-[#242424]">
+                {dailySales.map((s) => {
+                  const lens = parseSaleLens(s);
+                  return (
+                    <tr
+                      key={s.id}
+                      className={`hover:bg-[#FAFAFA] dark:hover:bg-[#202020] ${
+                        s.status === "CANCELLED" ? "opacity-50 line-through" : ""
+                      }`}
+                    >
+                      <td className="whitespace-nowrap px-3.5 py-2.5 font-mono text-[11.5px] text-[#878787]">
+                        {formatTimeOnly(s.created_at)}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="font-medium text-[#171717] dark:text-white">
+                          {s.customer_name}
+                        </div>
+                        <div className="font-mono text-[10.5px] text-[#878787]">
+                          {s.form_no}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-[12px]">
+                        {lens.name || <span className="text-[#878787]">—</span>}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono">
+                        {lens.price > 0 ? fmtTL(lens.price) : <span className="text-[#878787]">—</span>}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-[#1f7a4d] dark:text-[#34d399]">
+                        {fmtTL(s.cash_amount)}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-[#C72232] dark:text-[#f25c69]">
+                        {fmtTL(s.card_amount)}
+                      </td>
+                      <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-mono font-bold text-[#171717] dark:text-white">
+                        {fmtTL(s.total_amount)}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {dailySales.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="py-10 text-center text-[12.5px] text-[#878787]">
+                      {formatDayShort(targetDate)} tarihinde {branchName} için satış kaydı yok.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+              {dailySales.length > 0 && (
+                <tfoot className="sticky bottom-0 border-t-2 border-[#171717] bg-white font-bold dark:border-[#444444] dark:bg-[#191919]">
+                  <tr>
+                    <td colSpan={4} className="px-3.5 py-2.5 font-mono text-[10.5px] uppercase">
+                      {formatDayShort(targetDate)} GÜNLÜK TOPLAM
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-[#1f7a4d] dark:text-[#34d399]">
+                      {fmtTL(dailyCompletedTotals.cash)}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-[#C72232] dark:text-[#f25c69]">
+                      {fmtTL(dailyCompletedTotals.card)}
+                    </td>
+                    <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-mono">
+                      {fmtTL(dailyCompletedTotals.total)}
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        </AtelierSection>
+      </div>
+
+      {/* Section 03 & 04: Daily Brand Sales & Branch Stock */}
+      <div className="grid grid-cols-1 gap-7 xl:grid-cols-12">
+        <AtelierSection
+          index="03"
           title="Günlük Marka Satışı"
           meta={`${formatDayShort(targetDate)} · ${fmtTL(daily?.grand_total || 0)}`}
           className="xl:col-span-6"
@@ -923,7 +1121,7 @@ export function AtelierBranchLedgerPage({
         </AtelierSection>
 
         <AtelierSection
-          index="03"
+          index="04"
           title={`${branchName} · Stok Durumu`}
           meta={`${overview?.total_stock_units || 0} adet`}
           className="xl:col-span-6"

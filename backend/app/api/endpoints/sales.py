@@ -417,11 +417,13 @@ async def update_sale(
             detail="İptal edilmiş satış düzenlenemez.",
         )
 
+    primary_lens_item = next((it for it in sale.items if it.lens_info), sale.items[0] if sale.items else None)
     old_values = {
         "customer_name": sale.customer_name,
         "customer_phone": sale.customer_phone,
         "customer_address": sale.customer_address,
         "prescription_notes": sale.prescription_notes,
+        "lens_info": primary_lens_item.lens_info if primary_lens_item else None,
         "cash_amount": str(sale.cash_amount),
         "card_amount": str(sale.card_amount),
         "total_amount": str(sale.total_amount),
@@ -435,6 +437,8 @@ async def update_sale(
         sale.customer_address = payload.customer_address.strip() or None
     if payload.prescription_notes is not None:
         sale.prescription_notes = payload.prescription_notes.strip() or None
+    if payload.lens_info is not None and primary_lens_item is not None:
+        primary_lens_item.lens_info = payload.lens_info.strip() or None
 
     if payload.cash_amount is not None or payload.card_amount is not None:
         new_cash = round_money(payload.cash_amount if payload.cash_amount is not None else sale.cash_amount)
@@ -448,6 +452,7 @@ async def update_sale(
         "customer_phone": sale.customer_phone,
         "customer_address": sale.customer_address,
         "prescription_notes": sale.prescription_notes,
+        "lens_info": primary_lens_item.lens_info if primary_lens_item else None,
         "cash_amount": str(sale.cash_amount),
         "card_amount": str(sale.card_amount),
         "total_amount": str(sale.total_amount),

@@ -34,6 +34,7 @@ class SalesFormUpdate(BaseModel):
     customer_phone: Optional[str] = Field(default=None, max_length=30)
     customer_address: Optional[str] = Field(default=None, max_length=255)
     prescription_notes: Optional[str] = None
+    lens_info: Optional[str] = Field(default=None, max_length=255)
     cash_amount: Optional[Decimal] = Field(default=None, ge=0)
     card_amount: Optional[Decimal] = Field(default=None, ge=0)
 

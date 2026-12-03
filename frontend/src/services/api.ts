@@ -6,6 +6,8 @@ import type {
   Brand,
   DailyBrandLedger,
   DashboardSummary,
+  EDMInvoicePreviewItem,
+  EDMStatus,
   ExecutiveOverview,
   HealthResponse,
   LensOption,
@@ -263,6 +265,25 @@ export const api = {
 
   // EDM e-Fatura (UBL-TR)
   listInvoices: (token: string) => request<PurchaseInvoice[]>(`${API_BASE}/invoices`, {}, token),
+  getEdmStatus: (token: string) => request<EDMStatus>(`${API_BASE}/invoices/edm/status`, {}, token),
+  previewEdmInvoices: (
+    token: string,
+    payload: { start_date: string; end_date: string; direction?: "IN" | "OUT"; limit?: number }
+  ) =>
+    request<EDMInvoicePreviewItem[]>(
+      `${API_BASE}/invoices/edm/preview`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token
+    ),
+  importEdmInvoicesByUuids: (
+    token: string,
+    payload: { uuids: string[]; direction?: "IN" | "OUT"; auto_approve?: boolean }
+  ) =>
+    request<PurchaseInvoice[]>(
+      `${API_BASE}/invoices/edm/import-uuids`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token
+    ),
   uploadInvoiceXml: (token: string, file: File) => {
     const fd = new FormData();
     fd.append("file", file);
@@ -356,6 +377,7 @@ export const api = {
       customer_phone?: string;
       customer_address?: string;
       prescription_notes?: string;
+      lens_info?: string;
       cash_amount?: number;
       card_amount?: number;
     }

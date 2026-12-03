@@ -1,6 +1,17 @@
 /* Created by Vioniqa */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, Eye, FileCode2, Plus, RotateCcw, Trash2, Upload, X } from "lucide-react";
+import {
+  CheckCircle2,
+  CloudDownload,
+  Eye,
+  FileCode2,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 
 import {
   AppleBadge,
@@ -16,7 +27,14 @@ import {
   AppleSheet,
 } from "../components/AppleUI";
 import { api } from "../services/api";
-import type { Brand, PurchaseInvoice, PurchaseInvoiceItem, RoundingRule } from "../types/erp";
+import type {
+  Brand,
+  EDMInvoicePreviewItem,
+  EDMStatus,
+  PurchaseInvoice,
+  PurchaseInvoiceItem,
+  RoundingRule,
+} from "../types/erp";
 
 const BRAND_GUESS_MAP: Array<[string, string, string]> = [
   ["RBR", "Ray-Ban", "RB"],
@@ -116,6 +134,90 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
   const [qBrandCode, setQBrandCode] = useState("");
   const [qBrandMargin, setQBrandMargin] = useState("30");
   const [qBrandRounding, setQBrandRounding] = useState<RoundingRule>("NEAREST_10");
+
+  // EDM e-Fatura modal state
+  const [edmOpen, setEdmOpen] = useState(false);
+  const [edmStatus, setEdmStatus] = useState<EDMStatus | null>(null);
+  const [edmStartDate, setEdmStartDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 90);
+    return d.toISOString().slice(0, 10);
+  });
+  const [edmEndDate, setEdmEndDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [edmDirection, setEdmDirection] = useState<"IN" | "OUT">("IN");
+  const [edmLoading, setEdmLoading] = useState(false);
+  const [edmImportingUuid, setEdmImportingUuid] = useState<string | null>(null);
+  const [edmItems, setEdmItems] = useState<EDMInvoicePreviewItem[]>([]);
+  const [edmError, setEdmError] = useState<string | null>(null);
+
+  const fetchEdmPreview = useCallback(
+    async (start: string, end: string, dir: "IN" | "OUT") => {
+      setEdmLoading(true);
+      setEdmError(null);
+      try {
+        const list = await api.previewEdmInvoices(token, {
+          start_date: start,
+          end_date: end,
+          direction: dir,
+          limit: 30,
+        });
+        setEdmItems(list);
+      } catch (err) {
+        setEdmItems([]);
+        setEdmError(err instanceof Error ? err.message : "EDM faturaları listelenemedi.");
+      } finally {
+        setEdmLoading(false);
+      }
+    },
+    [token]
+  );
+
+  const openEdmModal = async () => {
+    setEdmOpen(true);
+    setEdmError(null);
+    try {
+      const st = await api.getEdmStatus(token);
+      setEdmStatus(st);
+      if (st.configured) {
+        await fetchEdmPreview(edmStartDate, edmEndDate, edmDirection);
+      }
+    } catch (err) {
+      setEdmError(err instanceof Error ? err.message : "EDM durumu okunamadı.");
+    }
+  };
+
+  const handleEdmImportOne = async (item: EDMInvoicePreviewItem) => {
+    setEdmImportingUuid(item.invoice_uuid);
+    setEdmError(null);
+    try {
+      const imported = await api.importEdmInvoicesByUuids(token, {
+        uuids: [item.invoice_uuid],
+        direction: edmDirection,
+        auto_approve: false,
+      });
+      await load();
+      setEdmItems((prev) =>
+        prev.map((x) =>
+          x.invoice_uuid === item.invoice_uuid ? { ...x, already_imported: true } : x
+        )
+      );
+      if (imported.length > 0) {
+        setSourceFilter("PENDING");
+        openInvoice(imported[0]);
+        setEdmOpen(false);
+        setFeedback({
+          status: "success",
+          text: `${imported[0].invoice_number} EDM'den taslak olarak aktarıldı (${imported[0].items.length} kalem).`,
+        });
+      } else {
+        setEdmError("Bu fatura zaten sistemde kayıtlı.");
+      }
+    } catch (err) {
+      setEdmError(err instanceof Error ? err.message : "Fatura EDM'den aktarılamadı.");
+    } finally {
+      setEdmImportingUuid(null);
+    }
+  };
 
   const load = useCallback(async () => {
     const [invs, brs] = await Promise.all([api.listInvoices(token), api.listBrands(token)]);
@@ -779,6 +881,14 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
                 ]}
               />
               <AppleButton
+                variant="tinted"
+                size="sm"
+                disabled={busy}
+                onClick={() => void openEdmModal()}
+              >
+                <CloudDownload className="h-3.5 w-3.5" /> EDM&apos;den Çek
+              </AppleButton>
+              <AppleButton
                 variant="filled"
                 size="sm"
                 disabled={busy}
@@ -1018,6 +1128,157 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
             </AppleButton>
           </div>
         </form>
+      </AppleSheet>
+
+      {/* EDM e-Fatura Preview & Import Sheet */}
+      <AppleSheet
+        open={edmOpen}
+        onClose={() => setEdmOpen(false)}
+        maxWidth="max-w-4xl"
+        title="EDM Bilişim · e-Fatura Çek"
+        description={
+          edmStatus ? (
+            <span className="inline-flex flex-wrap items-center gap-2 text-[12px]">
+              <AppleBadge tone={edmStatus.environment === "TEST" ? "orange" : "green"}>
+                {edmStatus.environment === "TEST" ? "TEST ORTAMI" : "CANLI ORTAM"}
+              </AppleBadge>
+              <span className="font-mono text-[11.5px]">
+                Kullanıcı: {edmStatus.username || "—"}
+              </span>
+              <span className="text-[11.5px] opacity-75">
+                (Salt-okunur: faturalar Taslak olarak alınır, EDM okundu durumu değiştirilmez)
+              </span>
+            </span>
+          ) : (
+            "EDM Bilişim SOAP servisinden fatura listeleme ve taslak aktarma"
+          )
+        }
+      >
+        <div className="space-y-4">
+          {edmError && (
+            <AppleBanner
+              status="danger"
+              message={edmError}
+              onDismiss={() => setEdmError(null)}
+            />
+          )}
+
+          {edmStatus && !edmStatus.configured ? (
+            <AppleEmptyState
+              icon={<CloudDownload className="h-5 w-5" />}
+              title="EDM API bilgileri tanımlı değil"
+              description="backend/.env dosyasına EDM_SOAP_WSDL_URL, EDM_USERNAME ve EDM_PASSWORD ekleyip backend'i yeniden başlatın."
+            />
+          ) : (
+            <>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-4 sm:items-end">
+                <AppleFormField label="Başlangıç Tarihi">
+                  <AppleInput
+                    type="date"
+                    value={edmStartDate}
+                    onChange={(e) => setEdmStartDate(e.target.value)}
+                  />
+                </AppleFormField>
+                <AppleFormField label="Bitiş Tarihi">
+                  <AppleInput
+                    type="date"
+                    value={edmEndDate}
+                    onChange={(e) => setEdmEndDate(e.target.value)}
+                  />
+                </AppleFormField>
+                <AppleFormField label="Fatura Yönü">
+                  <AppleSelect
+                    value={edmDirection}
+                    onChange={(e) => setEdmDirection(e.target.value as "IN" | "OUT")}
+                  >
+                    <option value="IN">Gelen Faturalar (Alış)</option>
+                    <option value="OUT">Giden Faturalar</option>
+                  </AppleSelect>
+                </AppleFormField>
+                <AppleButton
+                  variant="filled"
+                  size="sm"
+                  disabled={edmLoading}
+                  onClick={() => void fetchEdmPreview(edmStartDate, edmEndDate, edmDirection)}
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${edmLoading ? "animate-spin" : ""}`} />
+                  {edmLoading ? "Sorgulanıyor..." : "EDM'de Listele"}
+                </AppleButton>
+              </div>
+
+              {edmLoading ? (
+                <div className="py-10 text-center text-[13px] text-[var(--hig-label-secondary)]">
+                  EDM Bilişim sunucusundan faturalar sorgulanıyor...
+                </div>
+              ) : edmItems.length === 0 ? (
+                <AppleEmptyState
+                  icon={<FileCode2 className="h-5 w-5" />}
+                  title="Seçilen tarih aralığında fatura bulunamadı"
+                />
+              ) : (
+                <div className="max-h-[420px] overflow-auto rounded-[10px] border border-[var(--hig-separator)]">
+                  <table className="w-full text-[12.5px]">
+                    <thead className="sticky top-0 border-b border-[var(--hig-separator)] bg-[var(--hig-bg-secondary)]">
+                      <tr className="text-left text-[10.5px] font-semibold uppercase tracking-[0.04em] text-[var(--hig-label-tertiary)]">
+                        <th className="px-3 py-2">Fatura No</th>
+                        <th className="px-3 py-2">Tarih</th>
+                        <th className="px-3 py-2">
+                          {edmDirection === "IN" ? "Gönderici (Tedarikçi)" : "Alıcı"}
+                        </th>
+                        <th className="px-3 py-2 text-right">Tutar</th>
+                        <th className="px-3 py-2 text-right">İşlem</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--hig-separator)]">
+                      {edmItems.map((item) => {
+                        const isImporting = edmImportingUuid === item.invoice_uuid;
+                        return (
+                          <tr key={item.invoice_uuid} className="hover:bg-[var(--hig-fill)]/40">
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[11.5px] font-medium text-[var(--hig-label)]">
+                              {item.invoice_number}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[11.5px] tabular-nums text-[var(--hig-label-secondary)]">
+                              {item.issue_date}
+                            </td>
+                            <td className="px-3 py-2">
+                              <div className="max-w-[300px] truncate font-medium text-[var(--hig-label)]">
+                                {edmDirection === "IN" ? item.supplier_name : item.customer_name || item.supplier_name}
+                              </div>
+                              <div className="font-mono text-[10.5px] text-[var(--hig-label-tertiary)]">
+                                VKN {item.sender_vkn || "—"}
+                              </div>
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-right font-mono font-semibold tabular-nums">
+                              {Number(item.payable_amount || 0).toLocaleString("tr-TR", {
+                                minimumFractionDigits: 2,
+                              })}{" "}
+                              {item.currency_code}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-right">
+                              {item.already_imported ? (
+                                <AppleBadge tone="green">Sistemde Var</AppleBadge>
+                              ) : (
+                                <AppleButton
+                                  size="xs"
+                                  variant="tinted"
+                                  disabled={Boolean(edmImportingUuid)}
+                                  onClick={() => void handleEdmImportOne(item)}
+                                >
+                                  <CloudDownload className="h-3 w-3" />
+                                  {isImporting ? "Aktarılıyor..." : "Taslak Aktar"}
+                                </AppleButton>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+        </div>
       </AppleSheet>
     </div>
   );

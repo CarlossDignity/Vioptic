@@ -181,6 +181,28 @@ export interface PurchaseInvoice {
   items: PurchaseInvoiceItem[];
 }
 
+export interface EDMStatus {
+  configured: boolean;
+  environment: "TEST" | "LIVE" | string;
+  endpoint: string;
+  username: string;
+}
+
+export interface EDMInvoicePreviewItem {
+  invoice_uuid: string;
+  invoice_number: string;
+  issue_date: string;
+  sender_vkn: string;
+  supplier_name: string;
+  customer_name: string;
+  payable_amount: string;
+  currency_code: string;
+  direction: string;
+  profile_id: string | null;
+  status: string | null;
+  already_imported: boolean;
+}
+
 export interface SalesFormItem {
   id: number;
   product_id: number;

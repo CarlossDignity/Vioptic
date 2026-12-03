@@ -1,11 +1,17 @@
 # Created by Vioniqa
 from abc import ABC, abstractmethod
+import base64
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+import io
 import re
 from typing import Optional
+import uuid
+from xml.sax.saxutils import escape as xml_escape
+import zipfile
 
+import httpx
 from lxml import etree
 
 from app.core.config import settings
@@ -510,6 +516,21 @@ def parse_ubl_tr_invoice(xml_content: bytes | str) -> ParsedUBLInvoice:
         skipped_lines_count=skipped_lines_count,
     )
 
+@dataclass
+class EDMInvoiceHeader:
+    invoice_uuid: str
+    invoice_number: str
+    issue_date: str
+    sender_vkn: str
+    supplier_name: str
+    customer_name: str
+    payable_amount: Decimal
+    currency_code: str
+    direction: str
+    profile_id: Optional[str] = None
+    status: Optional[str] = None
+
+
 class EDMClientBase(ABC):
 
     @abstractmethod
@@ -520,6 +541,7 @@ class EDMClientBase(ABC):
     ) -> list[str]:
         raise NotImplementedError
 
+
 class EDMSoapClient(EDMClientBase):
 
     def __init__(
@@ -528,28 +550,259 @@ class EDMSoapClient(EDMClientBase):
         username: str | None = None,
         password: str | None = None,
     ) -> None:
-        self.wsdl_url = wsdl_url or settings.EDM_SOAP_WSDL_URL
-        self.username = username or settings.EDM_USERNAME
-        self.password = password or settings.EDM_PASSWORD
+        raw_url = (wsdl_url or settings.EDM_SOAP_WSDL_URL or "").strip()
+        if raw_url.lower().endswith("?wsdl"):
+            raw_url = raw_url[:-5]
+        self.wsdl_url = raw_url
+        self.username = (username or settings.EDM_USERNAME or "").strip()
+        self.password = (password or settings.EDM_PASSWORD or "").strip()
 
     @property
     def is_configured(self) -> bool:
         return bool(self.wsdl_url and self.username and self.password)
 
+    @property
+    def environment(self) -> str:
+        return "TEST" if "test." in self.wsdl_url.lower() else "LIVE"
+
+    def _require_configured(self) -> None:
+        if not self.is_configured:
+            raise RuntimeError(
+                "EDM Bilişim SOAP API bilgileri (.env -> EDM_SOAP_WSDL_URL, EDM_USERNAME, EDM_PASSWORD) "
+                "tanımlı değil."
+            )
+
+    def _build_request_header(self, session_id: str) -> str:
+        now_iso = datetime.now(timezone(timedelta(hours=3))).isoformat()
+        channel = "TEST" if self.environment == "TEST" else "VIOPTIC"
+        return (
+            '<REQUEST_HEADER xmlns="">'
+            f"<SESSION_ID>{xml_escape(session_id)}</SESSION_ID>"
+            f"<CLIENT_TXN_ID>{uuid.uuid4()}</CLIENT_TXN_ID>"
+            f"<ACTION_DATE>{now_iso}</ACTION_DATE>"
+            "<REASON>Vioptic ERP e-Fatura Entegrasyonu</REASON>"
+            "<APPLICATION_NAME>Vioptic ERP</APPLICATION_NAME>"
+            "<HOSTNAME>vioptic</HOSTNAME>"
+            f"<CHANNEL_NAME>{channel}</CHANNEL_NAME>"
+            "<COMPRESSED>N</COMPRESSED>"
+            "</REQUEST_HEADER>"
+        )
+
+    async def _soap_post(
+        self,
+        client: httpx.AsyncClient,
+        action: str,
+        body_xml: str,
+    ) -> etree._Element:
+        envelope = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">'
+            '<s:Body xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+            'xmlns:xsd="http://www.w3.org/2001/XMLSchema">'
+            f"{body_xml}"
+            "</s:Body>"
+            "</s:Envelope>"
+        )
+        headers = {
+            "Content-Type": "text/xml; charset=utf-8",
+            "SoapAction": action,
+        }
+        try:
+            resp = await client.post(self.wsdl_url, content=envelope.encode("utf-8"), headers=headers)
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"EDM sunucusuna bağlanılamadı: {exc}") from exc
+
+        try:
+            root = etree.fromstring(resp.content)
+        except etree.XMLSyntaxError as exc:
+            raise RuntimeError(f"EDM yanıtı geçerli XML değil (HTTP {resp.status_code}).") from exc
+
+        fault = (
+            root.xpath('string(//*[local-name()="ERROR_LONG_DES"])').strip()
+            or root.xpath('string(//*[local-name()="ERROR_SHORT_DES"])').strip()
+            or root.xpath('string(//*[local-name()="faultstring"])').strip()
+        )
+        if resp.status_code >= 400 or fault:
+            raise RuntimeError(fault or f"EDM servisi hata döndürdü (HTTP {resp.status_code}).")
+        return root
+
+    async def _login(self, client: httpx.AsyncClient) -> str:
+        body = (
+            '<LoginRequest xmlns="http://tempuri.org/">'
+            f"{self._build_request_header('0')}"
+            f'<USER_NAME xmlns="">{xml_escape(self.username)}</USER_NAME>'
+            f'<PASSWORD xmlns="">{xml_escape(self.password)}</PASSWORD>'
+            "</LoginRequest>"
+        )
+        root = await self._soap_post(client, "LoginRequest", body)
+        session_id = root.xpath('string(//*[local-name()="SESSION_ID"])').strip()
+        if not session_id:
+            raise RuntimeError("EDM giriş başarılı görünse de SESSION_ID alınamadı.")
+        return session_id
+
+    async def _logout(self, client: httpx.AsyncClient, session_id: str) -> None:
+        try:
+            body = (
+                '<LogoutRequest xmlns="http://tempuri.org/">'
+                f"{self._build_request_header(session_id)}"
+                "</LogoutRequest>"
+            )
+            await self._soap_post(client, "LogoutRequest", body)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _decode_invoice_content(b64_text: str) -> str:
+        raw_bytes = base64.b64decode(b64_text.strip())
+        if raw_bytes[:2] == b"PK":
+            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+                xml_names = [n for n in zf.namelist() if n.lower().endswith(".xml")]
+                if not xml_names:
+                    raise RuntimeError("EDM ZIP içeriğinde .xml dosyası bulunamadı.")
+                raw_bytes = zf.read(xml_names[0])
+        try:
+            return raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            return raw_bytes.decode("iso-8859-9", errors="replace")
+
+    async def list_invoice_headers(
+        self,
+        start_date: date,
+        end_date: date,
+        *,
+        direction: str = "IN",
+        limit: int = 50,
+    ) -> list[EDMInvoiceHeader]:
+        self._require_configured()
+        norm_dir = "OUT" if direction.upper() == "OUT" else "IN"
+        if end_date < start_date:
+            raise RuntimeError("Bitiş tarihi başlangıç tarihinden önce olamaz.")
+
+        # EDM restricts HEADER_ONLY=Y date range to max 4 months (~110 days).
+        # Chunk larger ranges automatically into 90-day windows.
+        windows: list[tuple[date, date]] = []
+        cursor = start_date
+        while cursor <= end_date:
+            win_end = min(cursor + timedelta(days=90), end_date)
+            windows.append((cursor, win_end))
+            cursor = win_end + timedelta(days=1)
+
+        seen_uuids: set[str] = set()
+        results: list[EDMInvoiceHeader] = []
+
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            session_id = await self._login(client)
+            try:
+                for win_start, win_end in windows:
+                    remaining = max(1, limit - len(results))
+                    body = (
+                        '<GetInvoiceRequest xmlns="http://tempuri.org/">'
+                        f"{self._build_request_header(session_id)}"
+                        '<INVOICE_SEARCH_KEY xmlns="">'
+                        f"<LIMIT>{remaining}</LIMIT>"
+                        f"<START_DATE>{win_start.isoformat()}</START_DATE>"
+                        f"<END_DATE>{win_end.isoformat()}</END_DATE>"
+                        "<READ_INCLUDED>true</READ_INCLUDED>"
+                        f"<DIRECTION>{norm_dir}</DIRECTION>"
+                        "</INVOICE_SEARCH_KEY>"
+                        '<HEADER_ONLY xmlns="">Y</HEADER_ONLY>'
+                        '<INVOICE_CONTENT_TYPE xmlns="">XML</INVOICE_CONTENT_TYPE>'
+                        "</GetInvoiceRequest>"
+                    )
+                    root = await self._soap_post(client, "GetInvoiceRequest", body)
+                    for inv in root.xpath('//*[local-name()="INVOICE"]'):
+                        inv_uuid = (inv.get("UUID") or "").strip()
+                        if not inv_uuid or inv_uuid in seen_uuids:
+                            continue
+                        seen_uuids.add(inv_uuid)
+                        inv_id = (inv.get("ID") or "").strip()
+                        sender = inv.xpath('string(.//*[local-name()="SENDER"])').strip()
+                        supplier = inv.xpath('string(.//*[local-name()="SUPPLIER"])').strip()
+                        customer = inv.xpath('string(.//*[local-name()="CUSTOMER"])').strip()
+                        issue_date = inv.xpath('string(.//*[local-name()="ISSUE_DATE"])').strip()
+                        payable_raw = inv.xpath('string(.//*[local-name()="PAYABLE_AMOUNT"])').strip()
+                        currency = inv.xpath('string(.//*[local-name()="PAYABLE_AMOUNT"]/@currencyID)').strip() or "TRY"
+                        profile_id = inv.xpath('string(.//*[local-name()="PROFILEID"])').strip() or None
+                        inv_status = inv.xpath('string(.//*[local-name()="STATUS"])').strip() or None
+                        try:
+                            payable = Decimal(payable_raw.replace(",", ".")) if payable_raw else Decimal("0.00")
+                        except InvalidOperation:
+                            payable = Decimal("0.00")
+                        results.append(
+                            EDMInvoiceHeader(
+                                invoice_uuid=inv_uuid,
+                                invoice_number=inv_id or inv_uuid[:16],
+                                issue_date=issue_date,
+                                sender_vkn=sender,
+                                supplier_name=supplier or sender or "Bilinmeyen Tedarikçi",
+                                customer_name=customer,
+                                payable_amount=round_money(payable),
+                                currency_code=currency,
+                                direction=norm_dir,
+                                profile_id=profile_id,
+                                status=inv_status,
+                            )
+                        )
+                        if len(results) >= limit:
+                            break
+                    if len(results) >= limit:
+                        break
+            finally:
+                await self._logout(client, session_id)
+
+        results.sort(key=lambda h: (h.issue_date or "", h.invoice_number), reverse=True)
+        return results
+
+    async def fetch_invoices_xml_by_uuids(
+        self,
+        uuids: list[str],
+        *,
+        direction: str = "IN",
+    ) -> list[tuple[str, str]]:
+        self._require_configured()
+        norm_dir = "OUT" if direction.upper() == "OUT" else "IN"
+        clean_uuids = [u.strip() for u in uuids if u and u.strip()]
+        if not clean_uuids:
+            return []
+
+        docs: list[tuple[str, str]] = []
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            session_id = await self._login(client)
+            try:
+                for inv_uuid in clean_uuids:
+                    body = (
+                        '<GetInvoiceRequest xmlns="http://tempuri.org/">'
+                        f"{self._build_request_header(session_id)}"
+                        '<INVOICE_SEARCH_KEY xmlns="">'
+                        f"<UUID>{xml_escape(inv_uuid)}</UUID>"
+                        "<READ_INCLUDED>true</READ_INCLUDED>"
+                        f"<DIRECTION>{norm_dir}</DIRECTION>"
+                        "</INVOICE_SEARCH_KEY>"
+                        '<HEADER_ONLY xmlns="">N</HEADER_ONLY>'
+                        '<INVOICE_CONTENT_TYPE xmlns="">XML</INVOICE_CONTENT_TYPE>'
+                        "</GetInvoiceRequest>"
+                    )
+                    root = await self._soap_post(client, "GetInvoiceRequest", body)
+                    content_nodes = root.xpath('//*[local-name()="CONTENT"]')
+                    if not content_nodes or not (content_nodes[0].text or "").strip():
+                        raise RuntimeError(f"EDM faturası için XML içeriği alınamadı (UUID: {inv_uuid}).")
+                    xml_str = self._decode_invoice_content(content_nodes[0].text or "")
+                    docs.append((inv_uuid, xml_str))
+            finally:
+                await self._logout(client, session_id)
+        return docs
+
     async def fetch_incoming_invoices(
         self,
         start_date: date,
         end_date: date,
+        limit: int = 20,
     ) -> list[str]:
-        if not self.is_configured:
-            raise RuntimeError(
-                "EDM Bilişim SOAP API bilgileri (.env -> EDM_SOAP_WSDL_URL, EDM_USERNAME, EDM_PASSWORD) "
-                "tanımlı değil. Şimdilik lokal .xml dosya yükleme ekranını kullanabilirsiniz."
-            )
-        raise NotImplementedError(
-            f"EDM SOAP çağrısı ({self.wsdl_url}, {start_date}..{end_date}) canlı kimlik doğrulama "
-            "bilgileri ile etkinleştirilmeye hazır."
-        )
+        headers = await self.list_invoice_headers(start_date, end_date, direction="IN", limit=limit)
+        if not headers:
+            return []
+        docs = await self.fetch_invoices_xml_by_uuids([h.invoice_uuid for h in headers], direction="IN")
+        return [xml_str for _, xml_str in docs]
 
 SAMPLE_UBL_TR_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"

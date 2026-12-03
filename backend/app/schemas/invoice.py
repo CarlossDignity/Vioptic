@@ -84,3 +84,33 @@ class InvoiceApproveRequest(BaseModel):
 class EDMFetchRequest(BaseModel):
     start_date: date
     end_date: date
+    direction: str = "IN"
+    limit: int = Field(default=30, ge=1, le=100)
+
+
+class EDMStatusRead(BaseModel):
+    configured: bool
+    environment: str
+    endpoint: str
+    username: str
+
+
+class EDMInvoicePreviewItem(BaseModel):
+    invoice_uuid: str
+    invoice_number: str
+    issue_date: str
+    sender_vkn: str
+    supplier_name: str
+    customer_name: str
+    payable_amount: Decimal
+    currency_code: str
+    direction: str
+    profile_id: Optional[str] = None
+    status: Optional[str] = None
+    already_imported: bool = False
+
+
+class EDMImportUUIDsRequest(BaseModel):
+    uuids: list[str] = Field(..., min_length=1, max_length=30)
+    direction: str = "IN"
+    auto_approve: bool = False

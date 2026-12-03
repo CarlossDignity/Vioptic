@@ -3,12 +3,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Building2, Check, Glasses, Link2, MapPin, Pencil, Plus, Search, Tag, Trash2 } from "lucide-react";
 
 import {
-  AppleBadge,
   AppleBanner,
   AppleButton,
-  AppleCard,
-  AppleCardHeader,
-  AppleEmptyState,
   AppleFormField,
   AppleInput,
   AppleSelect,
@@ -93,7 +89,13 @@ export function SuppliersBrandsPage({
   const [editSupEmail, setEditSupEmail] = useState("");
   const [editSupAddress, setEditSupAddress] = useState("");
 
-  // Scalable Master-Detail Supplier <-> Brand Mapper state
+  // Unified catalog tab & search state
+  const [activeCatalogTab, setActiveCatalogTab] = useState<
+    "brands" | "suppliers" | "lenses" | "mapping"
+  >("brands");
+  const [tableSearch, setTableSearch] = useState("");
+
+  // Scalable Master-Detail Supplier <-> Brand Relationship Mapper state
   const [selectedSupplierId, setSelectedSupplierId] = useState<number | null>(null);
   const [supplierSearch, setSupplierSearch] = useState("");
   const [brandSearch, setBrandSearch] = useState("");
@@ -387,424 +389,361 @@ export function SuppliersBrandsPage({
     });
   }, [brands, selectedSupplier, brandSearch, brandFilter]);
 
+  const totalLinks = useMemo(
+    () => suppliers.reduce((sum, s) => sum + (s.brand_ids?.length || 0), 0),
+    [suppliers]
+  );
+
+  const visibleBrands = useMemo(() => {
+    const q = tableSearch.trim().toLowerCase();
+    if (!q) return brands;
+    return brands.filter(
+      (b) => b.name.toLowerCase().includes(q) || b.short_code.toLowerCase().includes(q)
+    );
+  }, [brands, tableSearch]);
+
+  const visibleSuppliers = useMemo(() => {
+    const q = tableSearch.trim().toLowerCase();
+    if (!q) return suppliers;
+    return suppliers.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        s.vkn.toLowerCase().includes(q) ||
+        (s.phone || "").toLowerCase().includes(q) ||
+        (s.address || "").toLowerCase().includes(q)
+    );
+  }, [suppliers, tableSearch]);
+
+  const visibleLenses = useMemo(() => {
+    const q = tableSearch.trim().toLowerCase();
+    if (!q) return lenses;
+    return lenses.filter(
+      (l) =>
+        l.brand_name.toLowerCase().includes(q) ||
+        l.model_name.toLowerCase().includes(q) ||
+        (l.index_code || "").toLowerCase().includes(q)
+    );
+  }, [lenses, tableSearch]);
+
+  const fmtTL = (val?: string | number | null) =>
+    "₺" +
+    Number(val || 0).toLocaleString("tr-TR", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+
+  const tabs: Array<{
+    id: "brands" | "suppliers" | "lenses" | "mapping";
+    index: string;
+    label: string;
+    count: number;
+    unit: string;
+    icon: typeof Tag;
+  }> = [
+    { id: "brands", index: "01", label: "Markalar", count: brands.length, unit: "marka", icon: Tag },
+    {
+      id: "suppliers",
+      index: "02",
+      label: "Tedarikçiler",
+      count: suppliers.length,
+      unit: "firma",
+      icon: Building2,
+    },
+    {
+      id: "lenses",
+      index: "03",
+      label: "Optik Camlar",
+      count: lenses.length,
+      unit: "model",
+      icon: Glasses,
+    },
+    {
+      id: "mapping",
+      index: "04",
+      label: "Eşleştirme",
+      count: totalLinks,
+      unit: "bağlantı",
+      icon: Link2,
+    },
+  ];
+
   return (
     <div className="space-y-6">
       {msg && (
         <AppleBanner status={msg.status} message={msg.text} onDismiss={() => setMsg(null)} />
       )}
 
-      {/* Top 2 Pro Cards: Brands & Suppliers */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <AppleCard>
-          <AppleCardHeader
-            icon={<Tag className="h-4 w-4" />}
-            title="Markalar"
-            badge={
-              <AppleBadge tone="gray" mono>
-                {brands.length}
-              </AppleBadge>
-            }
-            action={
-              isAdmin && (
-                <AppleButton variant="filled" size="sm" onClick={() => setBrandSheetOpen(true)}>
-                  <Plus className="h-3.5 w-3.5" /> Yeni Marka
-                </AppleButton>
-              )
-            }
-          />
-          <div className="p-5">
-            {brands.length === 0 ? (
-              <AppleEmptyState icon={<Tag className="h-5 w-5" />} title="Marka yok" />
+      {/* Interactive 4-Column Architectural Summary & Tab Bar */}
+      <div className="grid grid-cols-2 border border-[#E6E6E6] bg-white lg:grid-cols-4 dark:border-[#2A2A2A] dark:bg-[#191919]">
+        {tabs.map((tab, idx) => {
+          const active = activeCatalogTab === tab.id;
+          const Icon = tab.icon;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setActiveCatalogTab(tab.id);
+                setTableSearch("");
+              }}
+              className={`group relative flex cursor-pointer flex-col justify-between p-5 text-left transition-colors ${
+                idx < 3 ? "border-r border-[#E6E6E6] dark:border-[#2A2A2A]" : ""
+              } ${idx < 2 ? "border-b border-[#E6E6E6] lg:border-b-0 dark:border-[#2A2A2A]" : ""} ${
+                active
+                  ? "bg-[#FDF8F8] dark:bg-[#221719]"
+                  : "hover:bg-[#FAFAFA] dark:hover:bg-[#202020]"
+              }`}
+            >
+              {active && (
+                <span className="absolute inset-x-0 top-0 h-[2.5px] bg-[#C72232]" />
+              )}
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[10.5px] font-bold tracking-[0.08em] text-[#878787]">
+                  <span className={active ? "text-[#C72232]" : "text-[#878787]"}>{tab.index}</span>
+                  {" · "}
+                  {tab.label.toUpperCase()}
+                </span>
+                <Icon
+                  className={`h-4 w-4 ${
+                    active ? "text-[#C72232]" : "text-[#A3A3A3] group-hover:text-[#171717] dark:group-hover:text-white"
+                  }`}
+                />
+              </div>
+              <div className="mt-3 flex items-baseline gap-2">
+                <span className="font-mono text-[26px] font-bold tracking-[-0.03em] tabular-nums text-[#171717] dark:text-white">
+                  {tab.count}
+                </span>
+                <span className="text-[11.5px] text-[#878787]">{tab.unit}</span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Single Focused Full-Width Catalog Workspace */}
+      <div className="border border-[#E6E6E6] bg-white dark:border-[#2A2A2A] dark:bg-[#191919]">
+        {/* Unified Context Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E6E6E6] px-5 py-3.5 dark:border-[#2A2A2A]">
+          <div className="flex items-center gap-3">
+            <h2 className="text-[14px] font-semibold tracking-[-0.01em] uppercase text-[#171717] dark:text-white">
+              {activeCatalogTab === "brands" && "Marka Listesi"}
+              {activeCatalogTab === "suppliers" && "Tedarikçi Listesi"}
+              {activeCatalogTab === "lenses" && "Optik Cam Kataloğu"}
+              {activeCatalogTab === "mapping" && "Marka ↔ Tedarikçi Eşleştirme"}
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {activeCatalogTab !== "mapping" && (
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#878787]" />
+                <input
+                  value={tableSearch}
+                  onChange={(e) => setTableSearch(e.target.value)}
+                  placeholder={
+                    activeCatalogTab === "brands"
+                      ? "Marka veya kod ara..."
+                      : activeCatalogTab === "suppliers"
+                        ? "Firma, VKN veya adres ara..."
+                        : "Cam markası, model, indeks..."
+                  }
+                  className="h-8.5 w-60 rounded-[4px] border border-[#DCDCDC] bg-[#FAFAFA] pr-3 pl-8 text-[12.5px] text-[#171717] placeholder:text-[#878787] focus:border-[#171717] focus:bg-white focus:outline-none dark:border-[#333333] dark:bg-[#141414] dark:text-white"
+                />
+              </div>
+            )}
+
+            {activeCatalogTab === "brands" && isAdmin && (
+              <button
+                type="button"
+                onClick={() => setBrandSheetOpen(true)}
+                className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-[4px] bg-[#C72232] px-3.5 text-[12.5px] font-semibold text-white transition hover:bg-[#A81B29]"
+              >
+                <Plus className="h-3.5 w-3.5" /> Yeni Marka
+              </button>
+            )}
+            {activeCatalogTab === "suppliers" && (
+              <button
+                type="button"
+                onClick={() => setSupplierSheetOpen(true)}
+                className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-[4px] bg-[#C72232] px-3.5 text-[12.5px] font-semibold text-white transition hover:bg-[#A81B29]"
+              >
+                <Plus className="h-3.5 w-3.5" /> Yeni Tedarikçi
+              </button>
+            )}
+            {activeCatalogTab === "lenses" && isAdmin && (
+              <button
+                type="button"
+                onClick={() => setLensSheetOpen(true)}
+                className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-[4px] bg-[#C72232] px-3.5 text-[12.5px] font-semibold text-white transition hover:bg-[#A81B29]"
+              >
+                <Plus className="h-3.5 w-3.5" /> Yeni Cam
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* TAB 01: MARKALAR */}
+        {activeCatalogTab === "brands" && (
+          <div className="overflow-x-auto">
+            {visibleBrands.length === 0 ? (
+              <div className="py-14 text-center text-[13px] text-[#878787]">
+                {tableSearch ? "Aramaya uygun marka bulunamadı." : "Henüz marka eklenmedi."}
+              </div>
             ) : (
-              <div className="max-h-[340px] overflow-y-auto rounded-[12px] border border-[var(--hig-separator)]">
-                <table className="w-full text-[13.5px]">
-                  <thead className="sticky top-0 z-10 bg-[var(--hig-bg-elevated)]">
-                    <tr className="border-b border-[var(--hig-separator)] bg-[var(--hig-bg)]/60 text-left text-[11px] font-semibold tracking-[0.03em] uppercase text-[var(--hig-label-tertiary)]">
-                      <th className="whitespace-nowrap px-4 py-2.5">Marka</th>
-                      <th className="whitespace-nowrap px-4 py-2.5 text-right">Marj</th>
-                      <th className="whitespace-nowrap px-4 py-2.5 text-right">Yuvarlama</th>
-                      {(allowEdit || allowDelete) && <th className="w-20 px-3 py-2.5 text-right" />}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--hig-separator)]">
-                    {brands.map((b) => (
-                      <tr key={b.id} className="transition-colors hover:bg-[var(--hig-fill)]/45">
-                        <td className="px-4 py-3">
-                          <AppleBadge tone="blue" mono className="mr-2 !text-[#171717] dark:!text-[#F5F5F5]">
+              <table className="w-full text-[13px]">
+                <thead className="border-b border-[#EFEFEF] bg-[#FAFAFA] font-mono text-[10.5px] font-bold uppercase tracking-[0.05em] text-[#878787] dark:border-[#262626] dark:bg-[#1E1E1E]">
+                  <tr>
+                    <th className="w-28 px-5 py-3 text-left">Kod</th>
+                    <th className="px-4 py-3 text-left">Marka Adı</th>
+                    <th className="px-4 py-3 text-left">Bağlı Tedarikçiler</th>
+                    <th className="px-4 py-3 text-right">Kâr Marjı</th>
+                    <th className="px-4 py-3 text-right">Yuvarlama</th>
+                    {(allowEdit || allowDelete) && (
+                      <th className="w-40 px-5 py-3 text-right">İşlem</th>
+                    )}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EFEFEF] dark:divide-[#242424]">
+                  {visibleBrands.map((b) => {
+                    const linkedSups = suppliers.filter((s) => s.brand_ids.includes(b.id));
+                    return (
+                      <tr
+                        key={b.id}
+                        className="transition-colors hover:bg-[#FAFAFA] dark:hover:bg-[#202020]"
+                      >
+                        <td className="px-5 py-3">
+                          <span className="inline-block border border-[#E5E5E5] bg-[#F5F5F5] px-2 py-0.5 font-mono text-[11.5px] font-bold text-[#171717] dark:border-[#333333] dark:bg-[#242424] dark:text-white">
                             {b.short_code}
-                          </AppleBadge>
-                          <span className="font-medium text-[var(--hig-label)]">{b.name}</span>
+                          </span>
                         </td>
-                        <td className="px-4 py-3 text-right">
-                          <AppleBadge tone="green" mono>
-                            +%{b.profit_margin_percent}
-                          </AppleBadge>
+                        <td className="px-4 py-3 font-semibold text-[#171717] dark:text-white">
+                          {b.name}
                         </td>
-                        <td className="px-4 py-3 text-right font-mono text-[12px] text-[var(--hig-label-secondary)]">
+                        <td className="px-4 py-3 text-[12px] text-[#666666] dark:text-[#A3A3A3]">
+                          {linkedSups.length > 0 ? (
+                            <span className="truncate">
+                              {linkedSups.map((s) => s.name).join(" · ")}
+                            </span>
+                          ) : (
+                            <span className="text-[#A3A3A3]">Eşleşmemiş</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-semibold text-[#1f7a4d] dark:text-[#34d399]">
+                          +%{b.profit_margin_percent}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono text-[12px] text-[#666666] dark:text-[#A3A3A3]">
                           {ROUNDING_LABELS[b.rounding_rule] || b.rounding_rule}
                         </td>
                         {(allowEdit || allowDelete) && (
-                          <td className="px-3 py-3 text-right">
-                            <div className="inline-flex items-center justify-end gap-1">
+                          <td className="px-5 py-3 text-right">
+                            <div className="inline-flex items-center gap-1.5">
                               {allowEdit && (
                                 <button
                                   type="button"
                                   onClick={() => openEditBrand(b)}
-                                  title="Markayı Düzenle"
-                                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] text-[var(--hig-label-tertiary)] transition-colors hover:bg-[var(--hig-fill)] hover:text-[var(--hig-label)]"
+                                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[4px] border border-[#DCDCDC] bg-white px-2.5 text-[11.5px] font-medium text-[#171717] transition hover:border-[#171717] dark:border-[#333333] dark:bg-[#191919] dark:text-[#E5E5E5]"
                                 >
-                                  <Pencil className="h-3.5 w-3.5" />
+                                  <Pencil className="h-3 w-3" /> Düzenle
                                 </button>
                               )}
                               {allowDelete && (
                                 <button
                                   type="button"
                                   onClick={() => void handleDeleteBrand(b)}
-                                  title="Markayı Sil"
-                                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] text-[var(--hig-label-tertiary)] transition-colors hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[4px] border border-[#F0DADC] bg-[#FDF7F7] px-2.5 text-[11.5px] font-medium text-[#C72232] transition hover:bg-[#C72232] hover:text-white dark:border-[#422428] dark:bg-[#2B191B]"
                                 >
-                                  <Trash2 className="h-3.5 w-3.5" />
+                                  <Trash2 className="h-3 w-3" /> Sil
                                 </button>
                               )}
                             </div>
                           </td>
                         )}
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    );
+                  })}
+                </tbody>
+              </table>
             )}
           </div>
-        </AppleCard>
+        )}
 
-        <AppleCard>
-          <AppleCardHeader
-            icon={<Building2 className="h-4 w-4" />}
-            title="Tedarikçiler"
-            badge={
-              <AppleBadge tone="gray" mono>
-                {suppliers.length}
-              </AppleBadge>
-            }
-            action={
-              <AppleButton variant="filled" size="sm" onClick={() => setSupplierSheetOpen(true)}>
-                <Plus className="h-3.5 w-3.5" /> Yeni Tedarikçi
-              </AppleButton>
-            }
-          />
-          <div className="p-5">
-            {suppliers.length === 0 ? (
-              <AppleEmptyState icon={<Building2 className="h-5 w-5" />} title="Tedarikçi yok" />
+        {/* TAB 02: TEDARİKÇİLER */}
+        {activeCatalogTab === "suppliers" && (
+          <div className="overflow-x-auto">
+            {visibleSuppliers.length === 0 ? (
+              <div className="py-14 text-center text-[13px] text-[#878787]">
+                {tableSearch ? "Aramaya uygun tedarikçi bulunamadı." : "Henüz tedarikçi eklenmedi."}
+              </div>
             ) : (
-              <div className="max-h-[340px] overflow-x-auto overflow-y-auto rounded-[12px] border border-[var(--hig-separator)]">
-                <table className="w-full min-w-[440px] text-[13.5px]">
-                  <thead className="sticky top-0 z-10 bg-[var(--hig-bg-elevated)]">
-                    <tr className="border-b border-[var(--hig-separator)] bg-[var(--hig-bg)]/60 text-left text-[11px] font-semibold tracking-[0.03em] uppercase text-[var(--hig-label-tertiary)]">
-                      <th className="whitespace-nowrap px-4 py-2.5">Firma</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">VKN</th>
-                      <th className="whitespace-nowrap px-4 py-2.5 text-right">Son Tedarik</th>
-                      {(allowEdit || allowDelete) && <th className="w-20 px-3 py-2.5 text-right" />}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--hig-separator)]">
-                    {suppliers.map((s) => (
-                      <tr key={s.id} className="transition-colors hover:bg-[var(--hig-fill)]/45">
-                        <td className="px-4 py-3">
-                          <div className="font-medium text-[var(--hig-label)]">{s.name}</div>
-                          {s.phone && (
-                            <div className="mt-0.5 font-mono text-[11.5px] text-[var(--hig-label-tertiary)]">
-                              {s.phone}
-                            </div>
-                          )}
-                          {s.address && (
-                            <div className="mt-0.5 flex items-center gap-1 text-[11.5px] text-[var(--hig-label-tertiary)]">
-                              <MapPin className="h-3 w-3 shrink-0" />
-                              <span className="truncate max-w-[240px]">{s.address}</span>
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 font-mono text-[12px] text-[var(--hig-label-secondary)] tabular-nums">
-                          {s.vkn}
-                        </td>
-                        <td className="px-4 py-3 text-right font-mono text-[12px] text-[var(--hig-label-secondary)] tabular-nums">
-                          {fmtSupplyDate(s.last_invoice_date)}
-                        </td>
-                        {(allowEdit || allowDelete) && (
-                          <td className="px-3 py-3 text-right">
-                            <div className="inline-flex items-center justify-end gap-1">
-                              {allowEdit && (
-                                <button
-                                  type="button"
-                                  onClick={() => openEditSupplier(s)}
-                                  title="Tedarikçiyi Düzenle"
-                                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] text-[var(--hig-label-tertiary)] transition-colors hover:bg-[var(--hig-fill)] hover:text-[var(--hig-label)]"
-                                >
-                                  <Pencil className="h-3.5 w-3.5" />
-                                </button>
-                              )}
-                              {allowDelete && (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleDeleteSupplier(s)}
-                                  title="Tedarikçiyi Sil"
-                                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] text-[var(--hig-label-tertiary)] transition-colors hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        )}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </AppleCard>
-      </div>
-
-      {/* Scalable Master-Detail Supplier <-> Brand Relationship Manager */}
-      <AppleCard>
-        <AppleCardHeader
-          icon={<Link2 className="h-4 w-4" />}
-          title="Marka Tedarikçi Eşleştirme"
-        />
-        <div className="p-5">
-          {suppliers.length === 0 || brands.length === 0 ? (
-            <AppleEmptyState icon={<Link2 className="h-5 w-5" />} title="Eşleşme verisi yok" />
-          ) : (
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-              {/* Left Pane: Searchable Supplier Selector */}
-              <div className="flex flex-col overflow-hidden rounded-[12px] border border-[var(--hig-separator)] lg:col-span-5">
-                <div className="border-b border-[var(--hig-separator)] bg-[var(--hig-bg-secondary)]/50 p-3">
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--hig-label-tertiary)]" />
-                    <input
-                      value={supplierSearch}
-                      onChange={(e) => setSupplierSearch(e.target.value)}
-                      placeholder="Tedarikçi veya VKN ara..."
-                      className="h-8.5 w-full rounded-[8px] border border-[var(--hig-separator-strong)] bg-[var(--hig-bg-elevated)] pr-3 pl-8.5 text-[12.5px] text-[var(--hig-label)] placeholder:text-[var(--hig-label-tertiary)] focus:border-[var(--hig-blue)] focus:outline-none"
-                    />
-                  </div>
-                </div>
-                <div className="max-h-[420px] divide-y divide-[var(--hig-separator)] overflow-y-auto">
-                  {filteredSuppliers.length === 0 ? (
-                    <div className="p-6 text-center text-[12.5px] text-[var(--hig-label-tertiary)]">
-                      Eşleşen tedarikçi bulunamadı.
-                    </div>
-                  ) : (
-                    filteredSuppliers.map((s) => {
-                      const active = selectedSupplier?.id === s.id;
-                      return (
-                        <button
-                          key={s.id}
-                          type="button"
-                          onClick={() => setSelectedSupplierId(s.id)}
-                          className={`flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition-colors ${
-                            active
-                              ? "bg-[var(--hig-blue-soft)]/70"
-                              : "hover:bg-[var(--hig-fill)]/45"
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              {active && (
-                                <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--hig-blue)]" />
-                              )}
-                              <span className="truncate text-[13.5px] font-semibold text-[var(--hig-label)]">
-                                {s.name}
-                              </span>
-                            </div>
-                            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[11px] text-[var(--hig-label-tertiary)]">
-                              <span>VKN {s.vkn}</span>
-                              {s.address && (
-                                <span className="truncate max-w-[180px]">· {s.address}</span>
-                              )}
-                            </div>
-                          </div>
-                          <AppleBadge tone={s.brand_ids.length > 0 ? "green" : "gray"} mono className="shrink-0">
-                            {s.brand_ids.length} marka
-                          </AppleBadge>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-
-              {/* Right Pane: Selected Supplier's Linked Brands + Searchable Assignment List */}
-              {selectedSupplier && (
-                <div className="flex flex-col overflow-hidden rounded-[12px] border border-[var(--hig-separator)] lg:col-span-7">
-                  {/* Selected Supplier Header */}
-                  <div className="border-b border-[var(--hig-separator)] bg-[var(--hig-bg-secondary)]/50 p-4">
-                    <div>
-                      <div className="text-[14px] font-semibold text-[var(--hig-label)]">
-                        {selectedSupplier.name}
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[11.5px] text-[var(--hig-label-tertiary)]">
-                        <span className="font-mono">VKN: {selectedSupplier.vkn}</span>
-                        {selectedSupplier.phone && <span>{selectedSupplier.phone}</span>}
-                        {selectedSupplier.address && (
-                          <span className="inline-flex items-center gap-1">
-                            <MapPin className="h-3 w-3" /> {selectedSupplier.address}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Brand Search & Filter Toolbar */}
-                  <div className="flex flex-col gap-2 border-b border-[var(--hig-separator)] px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="relative w-full sm:min-w-0 sm:flex-1">
-                      <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--hig-label-tertiary)]" />
-                      <input
-                        value={brandSearch}
-                        onChange={(e) => setBrandSearch(e.target.value)}
-                        placeholder="Marka veya kod ara..."
-                        className="h-8 w-full rounded-[8px] border border-[var(--hig-separator-strong)] bg-[var(--hig-bg-elevated)] pr-3 pl-8.5 text-[12.5px] text-[var(--hig-label)] placeholder:text-[var(--hig-label-tertiary)] focus:border-[var(--hig-blue)] focus:outline-none"
-                      />
-                    </div>
-                    <div className="inline-flex self-start rounded-[8px] border border-[var(--hig-separator)] bg-[var(--hig-bg-secondary)]/60 p-0.5 text-[11.5px] font-medium sm:self-auto">
-                      {(
-                        [
-                          { id: "all", label: "Tümü" },
-                          { id: "linked", label: "Eşleşen" },
-                          { id: "unlinked", label: "Eşleşmeyen" },
-                        ] as const
-                      ).map((tab) => (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          onClick={() => setBrandFilter(tab.id)}
-                          className={`cursor-pointer rounded-[6px] px-2.5 py-1 transition-colors ${
-                            brandFilter === tab.id
-                              ? "bg-[var(--hig-bg-elevated)] font-semibold text-[var(--hig-label)] shadow-xs"
-                              : "text-[var(--hig-label-tertiary)] hover:text-[var(--hig-label)]"
-                          }`}
-                        >
-                          {tab.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Scrollable Brand Assignment List */}
-                  <div className="max-h-[300px] divide-y divide-[var(--hig-separator)] overflow-y-auto">
-                    {filteredBrandsForSelected.length === 0 ? (
-                      <div className="p-8 text-center text-[12.5px] text-[var(--hig-label-tertiary)]">
-                        Filtreye uyan marka bulunamadı.
-                      </div>
-                    ) : (
-                      filteredBrandsForSelected.map((b) => {
-                        const linked = selectedSupplier.brand_ids.includes(b.id);
-                        const busy = linkingBrandId === b.id;
-                        return (
-                          <div
-                            key={b.id}
-                            onClick={() => !busy && void toggleMatrix(selectedSupplier, b)}
-                            className={`flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5 transition-colors ${
-                              linked
-                                ? "bg-[var(--hig-green-soft)]/25 hover:bg-[var(--hig-green-soft)]/40"
-                                : "hover:bg-[var(--hig-fill)]/45"
-                            }`}
-                          >
-                            <div className="flex min-w-0 items-center gap-3">
-                              <span
-                                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] border transition-colors ${
-                                  linked
-                                    ? "border-[var(--hig-green)] bg-[var(--hig-green)] text-white"
-                                    : "border-[var(--hig-separator-strong)] bg-[var(--hig-bg-elevated)]"
-                                }`}
-                              >
-                                {linked && <Check className="h-3.5 w-3.5" />}
-                              </span>
-                              <AppleBadge tone="blue" mono className="!text-[#171717] dark:!text-[#F5F5F5]">
-                                {b.short_code}
-                              </AppleBadge>
-                              <span className="truncate text-[13px] font-medium text-[var(--hig-label)]">
-                                {b.name}
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </AppleCard>
-
-      <AppleCard>
-        <AppleCardHeader
-          icon={<Glasses className="h-4 w-4" />}
-          title="Camlar (Optik Cam Marka & Modelleri)"
-          badge={<AppleBadge tone="gray" mono>{lenses.length}</AppleBadge>}
-          action={
-            isAdmin && (
-              <AppleButton variant="filled" size="sm" onClick={() => setLensSheetOpen(true)}>
-                <Plus className="h-3.5 w-3.5" /> Yeni Cam
-              </AppleButton>
-            )
-          }
-        />
-        <div className="p-5">
-          {lenses.length === 0 ? (
-            <AppleEmptyState
-              icon={<Glasses className="h-5 w-5" />}
-              title="Henüz cam markası / modeli eklenmedi"
-              description="Buradan eklediğiniz camlar Hızlı Satış ekranındaki Cam sütununda seçilebilir olur."
-            />
-          ) : (
-            <div className="overflow-x-auto">
               <table className="w-full text-[13px]">
-                <thead>
-                  <tr className="border-b border-[var(--hig-separator)] text-left text-[11px] font-semibold uppercase tracking-[0.03em] text-[var(--hig-label-tertiary)]">
-                    <th className="pb-2.5 pr-4">Cam Markası</th>
-                    <th className="pb-2.5 pr-4">Model / Özellik</th>
-                    <th className="pb-2.5 pr-4">İndeks</th>
-                    <th className="pb-2.5 pr-4 text-right">Varsayılan Fiyat</th>
+                <thead className="border-b border-[#EFEFEF] bg-[#FAFAFA] font-mono text-[10.5px] font-bold uppercase tracking-[0.05em] text-[#878787] dark:border-[#262626] dark:bg-[#1E1E1E]">
+                  <tr>
+                    <th className="px-5 py-3 text-left">Firma &amp; Adres</th>
+                    <th className="px-4 py-3 text-left">VKN</th>
+                    <th className="px-4 py-3 text-left">Telefon</th>
+                    <th className="px-4 py-3 text-center">Bağlı Marka</th>
+                    <th className="px-4 py-3 text-right">Son Tedarik</th>
                     {(allowEdit || allowDelete) && (
-                      <th className="pb-2.5 text-right">İşlem</th>
+                      <th className="w-40 px-5 py-3 text-right">İşlem</th>
                     )}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[var(--hig-separator)]">
-                  {lenses.map((l) => (
-                    <tr key={l.id} className="hover:bg-[var(--hig-fill)]/40">
-                      <td className="py-2.5 pr-4 font-semibold text-[var(--hig-label)]">
-                        {l.brand_name}
+                <tbody className="divide-y divide-[#EFEFEF] dark:divide-[#242424]">
+                  {visibleSuppliers.map((s) => (
+                    <tr
+                      key={s.id}
+                      className="transition-colors hover:bg-[#FAFAFA] dark:hover:bg-[#202020]"
+                    >
+                      <td className="px-5 py-3">
+                        <div className="font-semibold text-[#171717] dark:text-white">{s.name}</div>
+                        {s.address && (
+                          <div className="mt-0.5 flex items-center gap-1 text-[11.5px] text-[#878787]">
+                            <MapPin className="h-3 w-3 shrink-0" />
+                            <span>{s.address}</span>
+                          </div>
+                        )}
                       </td>
-                      <td className="py-2.5 pr-4 text-[var(--hig-label)]">{l.model_name}</td>
-                      <td className="py-2.5 pr-4 font-mono text-[12px] text-[var(--hig-label-secondary)]">
-                        {l.index_code || "—"}
+                      <td className="px-4 py-3 font-mono text-[12px] tabular-nums text-[#525252] dark:text-[#CCCCCC]">
+                        {s.vkn}
                       </td>
-                      <td className="py-2.5 pr-4 text-right font-mono tabular-nums text-[var(--hig-label)]">
-                        {Number(l.default_price || 0) > 0
-                          ? `${Number(l.default_price).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} TL`
-                          : "—"}
+                      <td className="px-4 py-3 font-mono text-[12px] text-[#666666] dark:text-[#A3A3A3]">
+                        {s.phone || "—"}
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedSupplierId(s.id);
+                            setActiveCatalogTab("mapping");
+                          }}
+                          className="cursor-pointer border border-[#DCDCDC] bg-[#FAFAFA] px-2.5 py-0.5 font-mono text-[11.5px] font-semibold text-[#171717] transition hover:border-[#C72232] hover:text-[#C72232] dark:border-[#333333] dark:bg-[#242424] dark:text-white"
+                        >
+                          {s.brand_ids.length} marka
+                        </button>
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono text-[12px] tabular-nums text-[#666666] dark:text-[#A3A3A3]">
+                        {fmtSupplyDate(s.last_invoice_date)}
                       </td>
                       {(allowEdit || allowDelete) && (
-                        <td className="py-2.5 text-right">
+                        <td className="px-5 py-3 text-right">
                           <div className="inline-flex items-center gap-1.5">
                             {allowEdit && (
-                              <AppleButton size="xs" variant="tinted" onClick={() => openEditLens(l)}>
+                              <button
+                                type="button"
+                                onClick={() => openEditSupplier(s)}
+                                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[4px] border border-[#DCDCDC] bg-white px-2.5 text-[11.5px] font-medium text-[#171717] transition hover:border-[#171717] dark:border-[#333333] dark:bg-[#191919] dark:text-[#E5E5E5]"
+                              >
                                 <Pencil className="h-3 w-3" /> Düzenle
-                              </AppleButton>
+                              </button>
                             )}
                             {allowDelete && (
-                              <AppleButton
-                                size="xs"
-                                variant="destructive"
-                                onClick={() => void handleDeleteLens(l)}
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteSupplier(s)}
+                                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[4px] border border-[#F0DADC] bg-[#FDF7F7] px-2.5 text-[11.5px] font-medium text-[#C72232] transition hover:bg-[#C72232] hover:text-white dark:border-[#422428] dark:bg-[#2B191B]"
                               >
                                 <Trash2 className="h-3 w-3" /> Sil
-                              </AppleButton>
+                              </button>
                             )}
                           </div>
                         </td>
@@ -813,10 +752,242 @@ export function SuppliersBrandsPage({
                   ))}
                 </tbody>
               </table>
-            </div>
-          )}
-        </div>
-      </AppleCard>
+            )}
+          </div>
+        )}
+
+        {/* TAB 03: OPTİK CAMLAR */}
+        {activeCatalogTab === "lenses" && (
+          <div className="overflow-x-auto">
+            {visibleLenses.length === 0 ? (
+              <div className="py-14 text-center text-[13px] text-[#878787]">
+                {tableSearch
+                  ? "Aramaya uygun cam bulunamadı."
+                  : "Henüz cam markası / modeli eklenmedi. Eklediğiniz camlar Hızlı Satış ekranında seçilebilir olur."}
+              </div>
+            ) : (
+              <table className="w-full text-[13px]">
+                <thead className="border-b border-[#EFEFEF] bg-[#FAFAFA] font-mono text-[10.5px] font-bold uppercase tracking-[0.05em] text-[#878787] dark:border-[#262626] dark:bg-[#1E1E1E]">
+                  <tr>
+                    <th className="px-5 py-3 text-left">Cam Markası</th>
+                    <th className="px-4 py-3 text-left">Model / Özellik</th>
+                    <th className="px-4 py-3 text-left">İndeks</th>
+                    <th className="px-4 py-3 text-right">Varsayılan Fiyat</th>
+                    {(allowEdit || allowDelete) && (
+                      <th className="w-40 px-5 py-3 text-right">İşlem</th>
+                    )}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EFEFEF] dark:divide-[#242424]">
+                  {visibleLenses.map((l) => (
+                    <tr
+                      key={l.id}
+                      className="transition-colors hover:bg-[#FAFAFA] dark:hover:bg-[#202020]"
+                    >
+                      <td className="px-5 py-3 font-semibold text-[#171717] dark:text-white">
+                        {l.brand_name}
+                      </td>
+                      <td className="px-4 py-3 text-[#333333] dark:text-[#E5E5E5]">
+                        {l.model_name}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-[12px] text-[#666666] dark:text-[#A3A3A3]">
+                        {l.index_code || "—"}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums text-[#171717] dark:text-white">
+                        {Number(l.default_price || 0) > 0 ? fmtTL(l.default_price) : "—"}
+                      </td>
+                      {(allowEdit || allowDelete) && (
+                        <td className="px-5 py-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            {allowEdit && (
+                              <button
+                                type="button"
+                                onClick={() => openEditLens(l)}
+                                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[4px] border border-[#DCDCDC] bg-white px-2.5 text-[11.5px] font-medium text-[#171717] transition hover:border-[#171717] dark:border-[#333333] dark:bg-[#191919] dark:text-[#E5E5E5]"
+                              >
+                                <Pencil className="h-3 w-3" /> Düzenle
+                              </button>
+                            )}
+                            {allowDelete && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteLens(l)}
+                                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[4px] border border-[#F0DADC] bg-[#FDF7F7] px-2.5 text-[11.5px] font-medium text-[#C72232] transition hover:bg-[#C72232] hover:text-white dark:border-[#422428] dark:bg-[#2B191B]"
+                              >
+                                <Trash2 className="h-3 w-3" /> Sil
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+
+        {/* TAB 04: MARKA ↔ TEDARİKÇİ EŞLEŞTİRME (Flush Split Master-Detail) */}
+        {activeCatalogTab === "mapping" && (
+          <div>
+            {suppliers.length === 0 || brands.length === 0 ? (
+              <div className="py-14 text-center text-[13px] text-[#878787]">
+                Eşleştirme yapmak için en az bir marka ve bir tedarikçi gereklidir.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 divide-y divide-[#E6E6E6] lg:grid-cols-12 lg:divide-x lg:divide-y-0 dark:divide-[#2A2A2A]">
+                {/* Left Column: Supplier List */}
+                <div className="flex flex-col lg:col-span-4">
+                  <div className="border-b border-[#EFEFEF] bg-[#FAFAFA] p-3 dark:border-[#262626] dark:bg-[#1E1E1E]">
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#878787]" />
+                      <input
+                        value={supplierSearch}
+                        onChange={(e) => setSupplierSearch(e.target.value)}
+                        placeholder="Tedarikçi veya VKN ara..."
+                        className="h-8.5 w-full rounded-[4px] border border-[#DCDCDC] bg-white pr-3 pl-8 text-[12.5px] text-[#171717] placeholder:text-[#878787] focus:border-[#171717] focus:outline-none dark:border-[#333333] dark:bg-[#141414] dark:text-white"
+                      />
+                    </div>
+                  </div>
+                  <div className="max-h-[460px] divide-y divide-[#EFEFEF] overflow-y-auto dark:divide-[#242424]">
+                    {filteredSuppliers.map((s) => {
+                      const active = selectedSupplier?.id === s.id;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => setSelectedSupplierId(s.id)}
+                          className={`relative flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors ${
+                            active
+                              ? "bg-[#FDF7F7] dark:bg-[#241618]"
+                              : "hover:bg-[#FAFAFA] dark:hover:bg-[#202020]"
+                          }`}
+                        >
+                          {active && (
+                            <span className="absolute inset-y-0 left-0 w-[3px] bg-[#C72232]" />
+                          )}
+                          <div className="min-w-0">
+                            <div className="truncate text-[13px] font-semibold text-[#171717] dark:text-white">
+                              {s.name}
+                            </div>
+                            <div className="mt-0.5 font-mono text-[11px] text-[#878787]">
+                              VKN {s.vkn}
+                            </div>
+                          </div>
+                          <span className="shrink-0 font-mono text-[11.5px] font-semibold text-[#525252] dark:text-[#CCCCCC]">
+                            {s.brand_ids.length} marka
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Right Column: Brand Toggle Grid for Selected Supplier */}
+                {selectedSupplier && (
+                  <div className="flex flex-col lg:col-span-8">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFEFEF] bg-[#FAFAFA] px-5 py-3.5 dark:border-[#262626] dark:bg-[#1E1E1E]">
+                      <div>
+                        <div className="text-[13.5px] font-semibold text-[#171717] dark:text-white">
+                          {selectedSupplier.name}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] text-[#878787]">
+                          VKN {selectedSupplier.vkn}
+                          {selectedSupplier.phone ? ` · ${selectedSupplier.phone}` : ""}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div className="relative">
+                          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#878787]" />
+                          <input
+                            value={brandSearch}
+                            onChange={(e) => setBrandSearch(e.target.value)}
+                            placeholder="Marka ara..."
+                            className="h-8 w-44 rounded-[4px] border border-[#DCDCDC] bg-white pr-2.5 pl-8 text-[12px] text-[#171717] placeholder:text-[#878787] focus:border-[#171717] focus:outline-none dark:border-[#333333] dark:bg-[#141414] dark:text-white"
+                          />
+                        </div>
+                        <div className="inline-flex items-center gap-3 border-b border-[#E6E6E6] dark:border-[#333333]">
+                          {(
+                            [
+                              { id: "all", label: "Tümü" },
+                              { id: "linked", label: "Eşleşen" },
+                              { id: "unlinked", label: "Eşleşmeyen" },
+                            ] as const
+                          ).map((ft) => (
+                            <button
+                              key={ft.id}
+                              type="button"
+                              onClick={() => setBrandFilter(ft.id)}
+                              className={`-mb-px cursor-pointer pb-1.5 text-[11.5px] font-semibold transition-colors ${
+                                brandFilter === ft.id
+                                  ? "border-b-2 border-[#C72232] text-[#171717] dark:text-white"
+                                  : "border-b-2 border-transparent text-[#878787] hover:text-[#171717]"
+                              }`}
+                            >
+                              {ft.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="max-h-[420px] overflow-y-auto p-5">
+                      {filteredBrandsForSelected.length === 0 ? (
+                        <div className="py-10 text-center text-[12.5px] text-[#878787]">
+                          Filtreye uyan marka bulunamadı.
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                          {filteredBrandsForSelected.map((b) => {
+                            const linked = selectedSupplier.brand_ids.includes(b.id);
+                            const busy = linkingBrandId === b.id;
+                            return (
+                              <button
+                                key={b.id}
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void toggleMatrix(selectedSupplier, b)}
+                                className={`flex cursor-pointer items-center justify-between gap-3 rounded-[4px] border px-3.5 py-2.5 text-left transition-colors ${
+                                  linked
+                                    ? "border-[#171717] bg-[#FAFAFA] dark:border-[#F5F5F5] dark:bg-[#222222]"
+                                    : "border-[#E6E6E6] bg-white hover:border-[#BDBDBD] dark:border-[#2A2A2A] dark:bg-[#191919]"
+                                }`}
+                              >
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                  <span
+                                    className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-[3px] border ${
+                                      linked
+                                        ? "border-[#C72232] bg-[#C72232] text-white"
+                                        : "border-[#CCCCCC] bg-white dark:border-[#444444] dark:bg-[#141414]"
+                                    }`}
+                                  >
+                                    {linked && <Check className="h-3 w-3" />}
+                                  </span>
+                                  <span className="font-mono text-[11px] font-bold text-[#878787]">
+                                    {b.short_code}
+                                  </span>
+                                  <span className="truncate text-[13px] font-medium text-[#171717] dark:text-white">
+                                    {b.name}
+                                  </span>
+                                </div>
+                                <span className="shrink-0 font-mono text-[11px] text-[#878787]">
+                                  +%{b.profit_margin_percent}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       <AppleSheet
         open={lensSheetOpen}

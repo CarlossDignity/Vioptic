@@ -21,6 +21,9 @@ from app.models.models import (
 )
 from app.schemas.invoice import (
     EDMFetchRequest,
+    EDMImportUUIDsRequest,
+    EDMInvoicePreviewItem,
+    EDMStatusRead,
     InvoiceApproveRequest,
     PurchaseInvoiceItemRead,
     PurchaseInvoiceRead,
@@ -179,6 +182,7 @@ async def _import_xml_content(
     raw_xml: str,
     user,
     source: str = "XML_UPLOAD",
+    auto_approve: bool = False,
 ) -> PurchaseInvoiceRead:
     try:
         parsed = parse_ubl_tr_invoice(raw_xml)
@@ -310,7 +314,7 @@ async def _import_xml_content(
     )
     await db.commit()
 
-    if source == "EDM_API" and supplier.is_active:
+    if auto_approve and source == "EDM_API" and supplier.is_active:
         loaded_check = (
             await db.execute(
                 select(PurchaseInvoice)
@@ -319,7 +323,7 @@ async def _import_xml_content(
             )
         ).scalar_one()
         if len(loaded_check.items) > 0 and all(it.brand_id is not None for it in loaded_check.items):
-            return await approve_invoice(
+            return await approve_invoice_to_stock(
                 invoice_id=invoice.id,
                 payload=InvoiceApproveRequest(
                     items=[],
@@ -430,6 +434,99 @@ async def import_sample_ubl_xml(
         )
     return await _import_xml_content(db, xml_data, user, source="XML_UPLOAD")
 
+@router.get("/edm/status", response_model=EDMStatusRead)
+async def get_edm_status(
+    _user: StaffOrAdminUser,
+) -> EDMStatusRead:
+    client = EDMSoapClient()
+    return EDMStatusRead(
+        configured=client.is_configured,
+        environment=client.environment,
+        endpoint=client.wsdl_url,
+        username=client.username,
+    )
+
+
+@router.post("/edm/preview", response_model=list[EDMInvoicePreviewItem])
+async def preview_edm_invoices(
+    payload: EDMFetchRequest,
+    _user: StaffOrAdminUser,
+    db: DBSession,
+) -> list[EDMInvoicePreviewItem]:
+    client = EDMSoapClient()
+    try:
+        headers = await client.list_invoice_headers(
+            payload.start_date,
+            payload.end_date,
+            direction=payload.direction,
+            limit=payload.limit,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+    existing_uuids = set(
+        (
+            await db.execute(
+                select(PurchaseInvoice.invoice_uuid).where(
+                    PurchaseInvoice.invoice_uuid.in_([h.invoice_uuid for h in headers])
+                )
+            )
+        ).scalars().all()
+    ) if headers else set()
+
+    return [
+        EDMInvoicePreviewItem(
+            invoice_uuid=h.invoice_uuid,
+            invoice_number=h.invoice_number,
+            issue_date=h.issue_date,
+            sender_vkn=h.sender_vkn,
+            supplier_name=h.supplier_name,
+            customer_name=h.customer_name,
+            payable_amount=h.payable_amount,
+            currency_code=h.currency_code,
+            direction=h.direction,
+            profile_id=h.profile_id,
+            status=h.status,
+            already_imported=h.invoice_uuid in existing_uuids,
+        )
+        for h in headers
+    ]
+
+
+@router.post("/edm/import-uuids", response_model=list[PurchaseInvoiceRead])
+async def import_edm_invoices_by_uuids(
+    payload: EDMImportUUIDsRequest,
+    user: StaffOrAdminUser,
+    db: DBSession,
+) -> list[PurchaseInvoiceRead]:
+    client = EDMSoapClient()
+    try:
+        docs = await client.fetch_invoices_xml_by_uuids(
+            payload.uuids,
+            direction=payload.direction,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+    imported: list[PurchaseInvoiceRead] = []
+    for _inv_uuid, xml_doc in docs:
+        try:
+            imported.append(
+                await _import_xml_content(
+                    db,
+                    xml_doc,
+                    user,
+                    source="EDM_API",
+                    auto_approve=payload.auto_approve,
+                )
+            )
+        except HTTPException as exc:
+            if exc.status_code == status.HTTP_409_CONFLICT:
+                continue
+            raise
+    return imported
+
+
 @router.post("/edm/fetch", response_model=list[PurchaseInvoiceRead])
 async def fetch_from_edm_soap(
     payload: EDMFetchRequest,
@@ -438,13 +535,22 @@ async def fetch_from_edm_soap(
 ) -> list[PurchaseInvoiceRead]:
     client = EDMSoapClient()
     try:
-        xml_docs = await client.fetch_incoming_invoices(payload.start_date, payload.end_date)
+        xml_docs = await client.fetch_incoming_invoices(
+            payload.start_date,
+            payload.end_date,
+            limit=payload.limit,
+        )
     except (RuntimeError, NotImplementedError) as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
     imported: list[PurchaseInvoiceRead] = []
     for doc in xml_docs:
-        imported.append(await _import_xml_content(db, doc, user, source="EDM_API"))
+        try:
+            imported.append(await _import_xml_content(db, doc, user, source="EDM_API", auto_approve=False))
+        except HTTPException as exc:
+            if exc.status_code == status.HTTP_409_CONFLICT:
+                continue
+            raise
     return imported
 
 @router.post("/{invoice_id}/approve", response_model=PurchaseInvoiceRead)
