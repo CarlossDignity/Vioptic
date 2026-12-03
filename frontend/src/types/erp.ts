@@ -73,6 +73,16 @@ export interface Brand {
   created_at: string;
 }
 
+export interface LensOption {
+  id: number;
+  brand_name: string;
+  model_name: string;
+  index_code: string | null;
+  default_price: string;
+  is_active: boolean;
+  created_at: string;
+}
+
 export interface Product {
   id: number;
   barcode: string;
@@ -178,6 +188,7 @@ export interface SalesFormItem {
   brand_name: string | null;
   product_name_snapshot: string | null;
   barcode_snapshot: string | null;
+  lens_info?: string | null;
   quantity: number;
   unit_sale_price: string;
   line_total: string;

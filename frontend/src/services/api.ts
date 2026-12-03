@@ -8,6 +8,7 @@ import type {
   DashboardSummary,
   ExecutiveOverview,
   HealthResponse,
+  LensOption,
   MarketplaceConfig,
   MarketplacePlatform,
   MarketplaceSyncLog,
@@ -185,6 +186,34 @@ export const api = {
   deleteBrand: (token: string, brandId: number) =>
     request<{ message: string }>(`${API_BASE}/brands/${brandId}`, { method: "DELETE" }, token),
 
+  listLenses: (token: string) => request<LensOption[]>(`${API_BASE}/lenses`, {}, token),
+  createLens: (
+    token: string,
+    payload: {
+      brand_name: string;
+      model_name: string;
+      index_code?: string;
+      default_price?: number;
+    }
+  ) => request<LensOption>(`${API_BASE}/lenses`, { method: "POST", body: JSON.stringify(payload) }, token),
+  updateLens: (
+    token: string,
+    lensId: number,
+    payload: {
+      brand_name?: string;
+      model_name?: string;
+      index_code?: string;
+      default_price?: number;
+    }
+  ) =>
+    request<LensOption>(
+      `${API_BASE}/lenses/${lensId}`,
+      { method: "PUT", body: JSON.stringify(payload) },
+      token
+    ),
+  deleteLens: (token: string, lensId: number) =>
+    request<{ message: string }>(`${API_BASE}/lenses/${lensId}`, { method: "DELETE" }, token),
+
   // Products & Barcodes
   listProducts: (token: string, search?: string) => {
     const qs = search ? `?search=${encodeURIComponent(search)}` : "";
@@ -349,7 +378,7 @@ export const api = {
       prescription_notes?: string;
       cash_amount: number;
       card_amount: number;
-      items: Array<{ product_id: number; quantity: number; unit_sale_price?: number }>;
+      items: Array<{ product_id: number; quantity: number; unit_sale_price?: number; lens_info?: string }>;
     }
   ) =>
     request<SalesForm>(`${API_BASE}/sales`, { method: "POST", body: JSON.stringify(payload) }, token),

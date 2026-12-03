@@ -11,6 +11,7 @@ class SalesFormItemCreate(BaseModel):
     product_id: int
     quantity: int = Field(default=1, ge=1)
     unit_sale_price: Optional[Decimal] = Field(default=None, ge=0)
+    lens_info: Optional[str] = Field(default=None, max_length=255)
 
 class SalesFormCreate(BaseModel):
     patient_id: Optional[int] = None
@@ -45,6 +46,7 @@ class SalesFormItemRead(BaseModel):
     brand_name: Optional[str] = None
     product_name_snapshot: Optional[str] = None
     barcode_snapshot: Optional[str] = None
+    lens_info: Optional[str] = None
     quantity: int
     unit_sale_price: Decimal
     line_total: Decimal

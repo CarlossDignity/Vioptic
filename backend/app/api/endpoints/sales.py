@@ -50,6 +50,7 @@ def _to_read(form: SalesForm) -> SalesFormRead:
                 brand_name=item.brand.name if item.brand else None,
                 product_name_snapshot=item.product_name_snapshot,
                 barcode_snapshot=item.barcode_snapshot,
+                lens_info=item.lens_info,
                 quantity=item.quantity,
                 unit_sale_price=item.unit_sale_price,
                 line_total=item.line_total,
@@ -114,7 +115,7 @@ async def create_sale(
     )
     product_map = {p.id: p for p in products_res.scalars().all()}
 
-    prepared_items: list[tuple[Product, int, Decimal, Decimal]] = []
+    prepared_items: list[tuple[Product, int, Decimal, Decimal, Optional[str]]] = []
     computed_total = Decimal("0.00")
 
     requested_qty: dict[int, int] = {}
@@ -149,7 +150,8 @@ async def create_sale(
         )
         line_total = round_money(unit_price * Decimal(line.quantity))
         computed_total += line_total
-        prepared_items.append((prod, line.quantity, unit_price, line_total))
+        clean_lens = (line.lens_info or "").strip() or None
+        prepared_items.append((prod, line.quantity, unit_price, line_total, clean_lens))
 
     cash = round_money(payload.cash_amount)
     card = round_money(payload.card_amount)
@@ -202,7 +204,9 @@ async def create_sale(
 
     inferred_glasses = payload.has_glasses_rx
     inferred_lens = payload.has_lens_rx
-    for prod, _qty, _up, _lt in prepared_items:
+    for prod, _qty, _up, _lt, _lens_info in prepared_items:
+        if _lens_info:
+            inferred_glasses = True
         cat_val = (
             prod.category.value if hasattr(prod.category, "value") else str(prod.category or "")
         ).upper()
@@ -261,7 +265,7 @@ async def create_sale(
     db.add(sale)
     await db.flush()
 
-    for prod, qty, unit_price, line_total in prepared_items:
+    for prod, qty, unit_price, line_total, lens_info in prepared_items:
         prod.stock_quantity -= qty
         db.add(
             SalesFormItem(
@@ -270,6 +274,7 @@ async def create_sale(
                 brand_id=prod.brand_id,
                 product_name_snapshot=prod.name or f"{prod.brand.name} {prod.model_code}",
                 barcode_snapshot=prod.barcode,
+                lens_info=lens_info,
                 quantity=qty,
                 unit_sale_price=unit_price,
                 line_total=line_total,
@@ -300,7 +305,7 @@ async def create_sale(
 
     from app.services.marketplace import trigger_auto_marketplace_sync
 
-    await trigger_auto_marketplace_sync(db, [p.id for p, _, _, _ in prepared_items])
+    await trigger_auto_marketplace_sync(db, [p.id for p, _, _, _, _ in prepared_items])
 
     refreshed = (
         await db.execute(

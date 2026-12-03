@@ -38,6 +38,12 @@ export const PERMISSION_SCREENS: PermissionScreenDef[] = [
     ],
   },
   {
+    key: "daily_ledger",
+    label: "Günlük Kasa Defteri",
+    group: "Mağaza",
+    actions: [{ key: "view", label: "Görüntüle" }],
+  },
+  {
     key: "patients",
     label: "Hasta Takibi",
     group: "Mağaza",
@@ -96,6 +102,7 @@ export const DEFAULT_ADMIN_PERMISSIONS: UserPermissions = {
   executive_summary: { view: true },
   cash_ledger: { view: true },
   pos: { view: true, create: true, edit: true, cancel: true },
+  daily_ledger: { view: true },
   patients: { view: true, edit: true },
   invoices: { view: true, import: true, approve: true },
   products: { view: true, edit: true },
@@ -108,6 +115,7 @@ export const DEFAULT_STAFF_PERMISSIONS: UserPermissions = {
   executive_summary: { view: false },
   cash_ledger: { view: true },
   pos: { view: true, create: true, edit: true, cancel: true },
+  daily_ledger: { view: true },
   patients: { view: true, edit: true },
   invoices: { view: true, import: true, approve: false },
   products: { view: true, edit: false },
@@ -166,6 +174,7 @@ export function getFirstAllowedTab(user: User): string {
   const order = [
     "executive_summary",
     "pos",
+    "daily_ledger",
     "dashboard_atakum",
     "dashboard_meydan",
     "patients",

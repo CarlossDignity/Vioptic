@@ -592,6 +592,7 @@ class SalesFormItem(Base):
     )
     product_name_snapshot: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     barcode_snapshot: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    lens_info: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
     quantity: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     unit_sale_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
@@ -664,6 +665,26 @@ class MarketplaceSyncLog(Base):
     items_failed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     message: Mapped[str] = mapped_column(Text, nullable=False)
     details: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+
+class LensOption(Base):
+    __tablename__ = "lens_options"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    brand_name: Mapped[str] = mapped_column(String(120), index=True, nullable=False)
+    model_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    index_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    default_price: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2),
+        default=Decimal("0.00"),
+        nullable=False,
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

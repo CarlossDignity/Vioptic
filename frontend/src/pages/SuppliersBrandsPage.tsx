@@ -1,6 +1,6 @@
 /* Created by Vioniqa */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Building2, Check, Link2, MapPin, Pencil, Plus, Search, Tag, Trash2 } from "lucide-react";
+import { Building2, Check, Glasses, Link2, MapPin, Pencil, Plus, Search, Tag, Trash2 } from "lucide-react";
 
 import {
   AppleBadge,
@@ -15,7 +15,7 @@ import {
   AppleSheet,
 } from "../components/AppleUI";
 import { api } from "../services/api";
-import type { Brand, RoundingRule, Supplier } from "../types/erp";
+import type { Brand, LensOption, RoundingRule, Supplier } from "../types/erp";
 
 function fmtSupplyDate(iso?: string | null) {
   if (!iso) return "—";
@@ -47,12 +47,23 @@ export function SuppliersBrandsPage({
   const allowDelete = canDelete ?? false;
   const [brands, setBrands] = useState<Brand[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [lenses, setLenses] = useState<LensOption[]>([]);
   const [msg, setMsg] = useState<{ status: "success" | "danger"; text: string } | null>(null);
 
-  // Modal Sheets
   const [brandSheetOpen, setBrandSheetOpen] = useState(false);
   const [supplierSheetOpen, setSupplierSheetOpen] = useState(false);
+  const [lensSheetOpen, setLensSheetOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const [lensBrand, setLensBrand] = useState("");
+  const [lensModel, setLensModel] = useState("");
+  const [lensIndex, setLensIndex] = useState("");
+  const [lensPrice, setLensPrice] = useState("0");
+  const [editingLens, setEditingLens] = useState<LensOption | null>(null);
+  const [editLensBrand, setEditLensBrand] = useState("");
+  const [editLensModel, setEditLensModel] = useState("");
+  const [editLensIndex, setEditLensIndex] = useState("");
+  const [editLensPrice, setEditLensPrice] = useState("0");
 
   // Brand form
   const [brandName, setBrandName] = useState("");
@@ -90,13 +101,85 @@ export function SuppliersBrandsPage({
   const [linkingBrandId, setLinkingBrandId] = useState<number | null>(null);
 
   const load = useCallback(async () => {
-    const [b, s] = await Promise.all([api.listBrands(token), api.listSuppliers(token)]);
+    const [b, s, l] = await Promise.all([
+      api.listBrands(token),
+      api.listSuppliers(token),
+      api.listLenses(token).catch(() => [] as LensOption[]),
+    ]);
     setBrands(b);
     setSuppliers(s);
+    setLenses(l);
     setSelectedSupplierId((cur) =>
       cur && s.some((x) => x.id === cur) ? cur : s[0]?.id ?? null
     );
   }, [token]);
+
+  const handleCreateLens = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg(null);
+    setSaving(true);
+    try {
+      await api.createLens(token, {
+        brand_name: lensBrand.trim(),
+        model_name: lensModel.trim(),
+        index_code: lensIndex.trim() || undefined,
+        default_price: Number(lensPrice || 0),
+      });
+      setMsg({ status: "success", text: `${lensBrand} ${lensModel} eklendi.` });
+      setLensBrand("");
+      setLensModel("");
+      setLensIndex("");
+      setLensPrice("0");
+      setLensSheetOpen(false);
+      await load();
+    } catch (err) {
+      setMsg({ status: "danger", text: err instanceof Error ? err.message : "Cam eklenemedi." });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openEditLens = (l: LensOption) => {
+    setEditingLens(l);
+    setEditLensBrand(l.brand_name);
+    setEditLensModel(l.model_name);
+    setEditLensIndex(l.index_code || "");
+    setEditLensPrice(String(Number(l.default_price || 0)));
+  };
+
+  const handleUpdateLens = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingLens) return;
+    setMsg(null);
+    setSaving(true);
+    try {
+      await api.updateLens(token, editingLens.id, {
+        brand_name: editLensBrand.trim(),
+        model_name: editLensModel.trim(),
+        index_code: editLensIndex.trim(),
+        default_price: Number(editLensPrice || 0),
+      });
+      setMsg({ status: "success", text: `${editLensBrand} ${editLensModel} güncellendi.` });
+      setEditingLens(null);
+      await load();
+    } catch (err) {
+      setMsg({ status: "danger", text: err instanceof Error ? err.message : "Cam güncellenemedi." });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteLens = async (l: LensOption) => {
+    if (!window.confirm(`${l.brand_name} ${l.model_name} camını silmek istiyor musunuz?`)) return;
+    setMsg(null);
+    try {
+      const res = await api.deleteLens(token, l.id);
+      setMsg({ status: "success", text: res.message });
+      await load();
+    } catch (err) {
+      setMsg({ status: "danger", text: err instanceof Error ? err.message : "Cam silinemedi." });
+    }
+  };
 
   useEffect(() => {
     load();
@@ -656,6 +739,187 @@ export function SuppliersBrandsPage({
           )}
         </div>
       </AppleCard>
+
+      <AppleCard>
+        <AppleCardHeader
+          icon={<Glasses className="h-4 w-4" />}
+          title="Camlar (Optik Cam Marka & Modelleri)"
+          badge={<AppleBadge tone="gray" mono>{lenses.length}</AppleBadge>}
+          action={
+            isAdmin && (
+              <AppleButton variant="filled" size="sm" onClick={() => setLensSheetOpen(true)}>
+                <Plus className="h-3.5 w-3.5" /> Yeni Cam
+              </AppleButton>
+            )
+          }
+        />
+        <div className="p-5">
+          {lenses.length === 0 ? (
+            <AppleEmptyState
+              icon={<Glasses className="h-5 w-5" />}
+              title="Henüz cam markası / modeli eklenmedi"
+              description="Buradan eklediğiniz camlar Hızlı Satış ekranındaki Cam sütununda seçilebilir olur."
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-[13px]">
+                <thead>
+                  <tr className="border-b border-[var(--hig-separator)] text-left text-[11px] font-semibold uppercase tracking-[0.03em] text-[var(--hig-label-tertiary)]">
+                    <th className="pb-2.5 pr-4">Cam Markası</th>
+                    <th className="pb-2.5 pr-4">Model / Özellik</th>
+                    <th className="pb-2.5 pr-4">İndeks</th>
+                    <th className="pb-2.5 pr-4 text-right">Varsayılan Fiyat</th>
+                    {(allowEdit || allowDelete) && (
+                      <th className="pb-2.5 text-right">İşlem</th>
+                    )}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--hig-separator)]">
+                  {lenses.map((l) => (
+                    <tr key={l.id} className="hover:bg-[var(--hig-fill)]/40">
+                      <td className="py-2.5 pr-4 font-semibold text-[var(--hig-label)]">
+                        {l.brand_name}
+                      </td>
+                      <td className="py-2.5 pr-4 text-[var(--hig-label)]">{l.model_name}</td>
+                      <td className="py-2.5 pr-4 font-mono text-[12px] text-[var(--hig-label-secondary)]">
+                        {l.index_code || "—"}
+                      </td>
+                      <td className="py-2.5 pr-4 text-right font-mono tabular-nums text-[var(--hig-label)]">
+                        {Number(l.default_price || 0) > 0
+                          ? `${Number(l.default_price).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} TL`
+                          : "—"}
+                      </td>
+                      {(allowEdit || allowDelete) && (
+                        <td className="py-2.5 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            {allowEdit && (
+                              <AppleButton size="xs" variant="tinted" onClick={() => openEditLens(l)}>
+                                <Pencil className="h-3 w-3" /> Düzenle
+                              </AppleButton>
+                            )}
+                            {allowDelete && (
+                              <AppleButton
+                                size="xs"
+                                variant="destructive"
+                                onClick={() => void handleDeleteLens(l)}
+                              >
+                                <Trash2 className="h-3 w-3" /> Sil
+                              </AppleButton>
+                            )}
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </AppleCard>
+
+      <AppleSheet
+        open={lensSheetOpen}
+        onClose={() => setLensSheetOpen(false)}
+        title="Yeni Cam Ekle"
+      >
+        <form onSubmit={handleCreateLens} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <AppleFormField label="Cam Markası" required>
+              <AppleInput
+                value={lensBrand}
+                onChange={(e) => setLensBrand(e.target.value)}
+                placeholder="Essilor / Zeiss / Hoya"
+                required
+              />
+            </AppleFormField>
+            <AppleFormField label="Model / Özellik" required>
+              <AppleInput
+                value={lensModel}
+                onChange={(e) => setLensModel(e.target.value)}
+                placeholder="Crizal Sapphire / BlueControl"
+                required
+              />
+            </AppleFormField>
+            <AppleFormField label="İndeks (Opsiyonel)">
+              <AppleInput
+                value={lensIndex}
+                onChange={(e) => setLensIndex(e.target.value)}
+                placeholder="1.56 / 1.60 / 1.67"
+                className="font-mono"
+              />
+            </AppleFormField>
+            <AppleFormField label="Varsayılan Fiyat (TL)">
+              <AppleInput
+                type="number"
+                step="0.01"
+                min="0"
+                value={lensPrice}
+                onChange={(e) => setLensPrice(e.target.value)}
+                className="font-mono tabular-nums"
+              />
+            </AppleFormField>
+          </div>
+          <div className="flex justify-end gap-2 border-t border-[var(--hig-separator)] pt-4">
+            <AppleButton variant="gray" size="sm" onClick={() => setLensSheetOpen(false)}>
+              Vazgeç
+            </AppleButton>
+            <AppleButton type="submit" variant="filled" size="sm" disabled={saving}>
+              <Plus className="h-3.5 w-3.5" /> Kaydet
+            </AppleButton>
+          </div>
+        </form>
+      </AppleSheet>
+
+      <AppleSheet
+        open={Boolean(editingLens)}
+        onClose={() => setEditingLens(null)}
+        title="Cam Düzenle"
+      >
+        <form onSubmit={handleUpdateLens} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <AppleFormField label="Cam Markası" required>
+              <AppleInput
+                value={editLensBrand}
+                onChange={(e) => setEditLensBrand(e.target.value)}
+                required
+              />
+            </AppleFormField>
+            <AppleFormField label="Model / Özellik" required>
+              <AppleInput
+                value={editLensModel}
+                onChange={(e) => setEditLensModel(e.target.value)}
+                required
+              />
+            </AppleFormField>
+            <AppleFormField label="İndeks (Opsiyonel)">
+              <AppleInput
+                value={editLensIndex}
+                onChange={(e) => setEditLensIndex(e.target.value)}
+                className="font-mono"
+              />
+            </AppleFormField>
+            <AppleFormField label="Varsayılan Fiyat (TL)">
+              <AppleInput
+                type="number"
+                step="0.01"
+                min="0"
+                value={editLensPrice}
+                onChange={(e) => setEditLensPrice(e.target.value)}
+                className="font-mono tabular-nums"
+              />
+            </AppleFormField>
+          </div>
+          <div className="flex justify-end gap-2 border-t border-[var(--hig-separator)] pt-4">
+            <AppleButton variant="gray" size="sm" onClick={() => setEditingLens(null)}>
+              Vazgeç
+            </AppleButton>
+            <AppleButton type="submit" variant="filled" size="sm" disabled={saving}>
+              Değişiklikleri Kaydet
+            </AppleButton>
+          </div>
+        </form>
+      </AppleSheet>
 
       {/* New Brand Sheet */}
       <AppleSheet

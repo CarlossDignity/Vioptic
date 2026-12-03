@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 
 import { api } from "../services/api";
-import type { Patient, PrescriptionData, Product, SalesForm } from "../types/erp";
+import type { LensOption, Patient, PrescriptionData, Product, SalesForm } from "../types/erp";
 import { BarcodeScannerModal } from "./BarcodeScannerModal";
 import { MiniCalendar } from "./MiniCalendar";
 import {
@@ -35,7 +35,6 @@ import {
   V3FormField,
   V3Input,
   V3Modal,
-  V3Segmented,
   v3Vars,
   type V3Skin,
 } from "../v3/V3Primitives";
@@ -106,6 +105,10 @@ interface PosRow {
   rowKey: string;
   query: string;
   product: Product | null;
+  lensId: number | null;
+  lensQuery: string;
+  lensInfo: string;
+  lensPrice: number;
   quantity: number;
   unitPrice: number;
   cash: number;
@@ -117,6 +120,10 @@ function makeEmptyRow(idx: number): PosRow {
     rowKey: `row-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
     query: "",
     product: null,
+    lensId: null,
+    lensQuery: "",
+    lensInfo: "",
+    lensPrice: 0,
     quantity: 0,
     unitPrice: 0,
     cash: 0,
@@ -124,22 +131,42 @@ function makeEmptyRow(idx: number): PosRow {
   };
 }
 
+function getRowLineTotal(r: PosRow): number {
+  const framePart = r.product ? r.quantity * r.unitPrice : 0;
+  return Number((framePart + (r.lensPrice || 0)).toFixed(2));
+}
+
+function redistributeRowPayment(r: PosRow, newTotal: number): { cash: number; card: number } {
+  const keepCash = r.cash > 0 && r.card === 0;
+  const keepCard = r.card > 0 && r.cash === 0;
+  if (keepCash) return { cash: newTotal, card: 0 };
+  if (keepCard || (r.cash === 0 && r.card === 0)) return { cash: 0, card: newTotal };
+  const clampedCash = Math.min(r.cash, newTotal);
+  return {
+    cash: clampedCash,
+    card: Number(Math.max(0, newTotal - clampedCash).toFixed(2)),
+  };
+}
+
 function buildInitialRows(): PosRow[] {
-  return Array.from({ length: 6 }, (_, i) => makeEmptyRow(i));
+  return Array.from({ length: 4 }, (_, i) => makeEmptyRow(i));
 }
 
 export function OpticalPosForm({
   skin = "apple",
   token,
+  mode = "form",
 }: {
   skin?: V3Skin;
   token: string;
+  mode?: "form" | "history";
 }) {
   const t = v3Vars(skin);
   const rowInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
-  const [view, setView] = useState<"form" | "history">("form");
+  const view = mode;
   const [products, setProducts] = useState<Product[]>([]);
+  const [lenses, setLenses] = useState<LensOption[]>([]);
   const [patients, setPatients] = useState<Patient[]>([]);
   const [sales, setSales] = useState<SalesForm[]>([]);
 
@@ -159,6 +186,7 @@ export function OpticalPosForm({
   // Direct inline barcode/product rows (Image 1!)
   const [rows, setRows] = useState<PosRow[]>(buildInitialRows);
   const [focusedRowKey, setFocusedRowKey] = useState<string | null>(null);
+  const [focusedLensRowKey, setFocusedLensRowKey] = useState<string | null>(null);
   const [scannerRowIdx, setScannerRowIdx] = useState<number | null>(null);
 
   const [msg, setMsg] = useState<{ status: "success" | "danger"; text: string } | null>(null);
@@ -193,14 +221,16 @@ export function OpticalPosForm({
   );
 
   const load = useCallback(async () => {
-    const [p, s, pts] = await Promise.all([
+    const [p, s, pts, lns] = await Promise.all([
       api.listProducts(token),
       api.listSales(token, { saleDate: selectedDate, limit: 200 }),
       api.listPatients(token).catch(() => [] as Patient[]),
+      api.listLenses(token).catch(() => [] as LensOption[]),
     ]);
     setProducts(p);
     setSales(s);
     setPatients(pts);
+    setLenses(lns);
   }, [token, selectedDate]);
 
   useEffect(() => {
@@ -297,15 +327,17 @@ export function OpticalPosForm({
     const price = Number(prod.sale_price);
     setRows((prev) => {
       const next = [...prev];
-      next[rowIndex] = {
-        ...next[rowIndex],
+      const existing = next[rowIndex];
+      const updated: PosRow = {
+        ...existing,
         product: prod,
         query: `${prod.brand_name || prod.brand_short_code || ""} ${prod.model_code}`.trim(),
         quantity: 1,
         unitPrice: price,
-        cash: 0,
-        card: price,
       };
+      const newTotal = getRowLineTotal(updated);
+      const pay = redistributeRowPayment(existing, newTotal);
+      next[rowIndex] = { ...updated, ...pay };
       if (rowIndex === next.length - 1) {
         next.push(makeEmptyRow(next.length));
       }
@@ -317,6 +349,43 @@ export function OpticalPosForm({
     });
     setFocusedRowKey(null);
     setMsg(null);
+  };
+
+  const assignLensToRow = (rowIndex: number, lens: LensOption) => {
+    const label = [lens.brand_name, lens.model_name, lens.index_code].filter(Boolean).join(" ");
+    const lPrice = Number(lens.default_price || 0);
+    setRows((prev) => {
+      const next = [...prev];
+      const existing = next[rowIndex];
+      const updated: PosRow = {
+        ...existing,
+        lensId: lens.id,
+        lensQuery: label,
+        lensInfo: label,
+        lensPrice: lPrice,
+      };
+      const newTotal = getRowLineTotal(updated);
+      const pay = redistributeRowPayment(existing, newTotal);
+      next[rowIndex] = { ...updated, ...pay };
+      return next;
+    });
+    setFocusedLensRowKey(null);
+  };
+
+  const updateRowLensPrice = (rowIndex: number, rawVal: string) => {
+    const val = Math.max(0, Number(rawVal) || 0);
+    setRows((prev) => {
+      const next = [...prev];
+      const existing = next[rowIndex];
+      const updated: PosRow = {
+        ...existing,
+        lensPrice: val,
+      };
+      const newTotal = getRowLineTotal(updated);
+      const pay = redistributeRowPayment(existing, newTotal);
+      next[rowIndex] = { ...updated, ...pay };
+      return next;
+    });
   };
 
   const lookupAndAssignBarcode = async (rowIndex: number, rawCode: string) => {
@@ -375,19 +444,10 @@ export function OpticalPosForm({
       const r = next[rowIndex];
       if (!r.product) return prev;
       const newQty = Math.max(1, Math.min(r.product.stock_quantity, r.quantity + delta));
-      const newTotal = Number((newQty * r.unitPrice).toFixed(2));
-      const keepCash = r.cash > 0 && r.card === 0;
-      const keepCard = r.card > 0 && r.cash === 0;
-      next[rowIndex] = {
-        ...r,
-        quantity: newQty,
-        cash: keepCash ? newTotal : keepCard ? 0 : Math.min(r.cash, newTotal),
-        card: keepCard
-          ? newTotal
-          : keepCash
-            ? 0
-            : Number(Math.max(0, newTotal - Math.min(r.cash, newTotal)).toFixed(2)),
-      };
+      const updated: PosRow = { ...r, quantity: newQty };
+      const newTotal = getRowLineTotal(updated);
+      const pay = redistributeRowPayment(r, newTotal);
+      next[rowIndex] = { ...updated, ...pay };
       return next;
     });
   };
@@ -397,8 +457,8 @@ export function OpticalPosForm({
     setRows((prev) => {
       const next = [...prev];
       const r = next[rowIndex];
-      if (!r.product) return prev;
-      const lineTotal = Number((r.quantity * r.unitPrice).toFixed(2));
+      if (!r.product && !r.lensId) return prev;
+      const lineTotal = getRowLineTotal(r);
       const clamped = Math.min(val, lineTotal);
       const remainder = Number(Math.max(0, lineTotal - clamped).toFixed(2));
       next[rowIndex] = {
@@ -421,8 +481,8 @@ export function OpticalPosForm({
   const setAllPayment = (mode: "cash" | "card") => {
     setRows((prev) =>
       prev.map((r) => {
-        if (!r.product) return r;
-        const lineTotal = Number((r.quantity * r.unitPrice).toFixed(2));
+        if (!r.product && !r.lensId) return r;
+        const lineTotal = getRowLineTotal(r);
         return {
           ...r,
           cash: mode === "cash" ? lineTotal : 0,
@@ -433,8 +493,9 @@ export function OpticalPosForm({
   };
 
   const filledRows = rows.filter((r) => r.product !== null && r.quantity > 0);
-  const totalCash = filledRows.reduce((sum, r) => sum + r.cash, 0);
-  const totalCard = filledRows.reduce((sum, r) => sum + r.card, 0);
+  const pricedRows = rows.filter((r) => (r.product !== null && r.quantity > 0) || r.lensPrice > 0);
+  const totalCash = pricedRows.reduce((sum, r) => sum + r.cash, 0);
+  const totalCard = pricedRows.reduce((sum, r) => sum + r.card, 0);
   const grandTotal = filledRows.reduce((sum, r) => sum + r.quantity * r.unitPrice, 0);
 
   const handleCheckout = async (e: React.FormEvent) => {
@@ -475,11 +536,21 @@ export function OpticalPosForm({
         prescription_notes: rxStr || undefined,
         cash_amount: Number(totalCash.toFixed(2)),
         card_amount: Number(totalCard.toFixed(2)),
-        items: filledRows.map((r) => ({
-          product_id: r.product!.id,
-          quantity: r.quantity,
-          unit_sale_price: r.unitPrice,
-        })),
+        items: filledRows.map((r) => {
+          const lineTotal = getRowLineTotal(r);
+          const effectiveUnitPrice = Number((lineTotal / r.quantity).toFixed(2));
+          const lensDesc = r.lensInfo
+            ? r.lensPrice > 0
+              ? `${r.lensInfo} (${fmtTL(r.lensPrice)})`
+              : r.lensInfo
+            : undefined;
+          return {
+            product_id: r.product!.id,
+            quantity: r.quantity,
+            unit_sale_price: effectiveUnitPrice,
+            lens_info: lensDesc,
+          };
+        }),
       });
 
       setMsg({
@@ -527,19 +598,16 @@ export function OpticalPosForm({
         <V3Alert skin={skin} status={msg.status} message={msg.text} onDismiss={() => setMsg(null)} />
       )}
 
-      {/* Top Mode Bar + Daily Date Navigator */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <V3Segmented<"form" | "history">
-          skin={skin}
-          value={view}
-          onChange={setView}
-          options={[
-            { value: "form", label: "Hasta Satış Formu" },
-            { value: "history", label: `Son Satışlar (${sales.length})` },
-          ]}
-        />
-
-        {view === "history" && (
+      {view === "history" && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-[14px] font-semibold uppercase tracking-[-0.01em] text-[#171717] dark:text-white">
+              Günlük Kasa Defteri
+            </h2>
+            <V3Badge skin={skin} tone="neutral" mono>
+              {sales.length} işlem
+            </V3Badge>
+          </div>
           <div className="flex items-center gap-2">
             {selectedDate !== todayIso && (
               <V3Button
@@ -580,8 +648,8 @@ export function OpticalPosForm({
               </button>
             </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {view === "form" ? (
         <form onSubmit={handleCheckout} className="space-y-5">
@@ -859,12 +927,9 @@ export function OpticalPosForm({
             </V3Card>
           </div>
 
-          {/* MAIN TABLE: Direct Inline Barcode Input + Adet + Nakit/Kart + TOPLAM TUTAR (Image 1!) */}
           <V3Card skin={skin} className="overflow-visible">
-            <div className="grid grid-cols-1 lg:grid-cols-12">
-              {/* Left 9 cols: Line Items Table */}
-              <div className={`overflow-x-auto lg:col-span-9 lg:border-r ${t.border}`}>
-                <table className="w-full min-w-[640px] text-[13px]">
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[760px] text-[13px]">
                   <thead>
                     <tr className={`border-b ${t.border} ${t.subtle}`}>
                       <th className={`w-10 px-3 py-2.5 text-center text-[11.5px] font-semibold ${t.faint}`}>
@@ -872,6 +937,9 @@ export function OpticalPosForm({
                       </th>
                       <th className={`min-w-[220px] whitespace-nowrap px-3 py-2.5 text-left text-[12px] font-semibold ${t.text}`}>
                         Ürün / Marka (Barkod Okut)
+                      </th>
+                      <th className={`min-w-[185px] whitespace-nowrap border-l ${t.border} px-2.5 py-2.5 text-left text-[12px] font-semibold ${t.text}`}>
+                        Cam
                       </th>
                       <th className={`w-28 whitespace-nowrap px-2 py-2.5 text-center text-[12px] font-semibold ${t.text}`}>
                         Adet
@@ -1002,6 +1070,119 @@ export function OpticalPosForm({
                             )}
                           </td>
 
+                          <td className={`relative border-l ${t.border} px-2 py-2`}>
+                            {(() => {
+                              const lq = row.lensQuery.trim().toLowerCase();
+                              const lTokens = lq.split(/\s+/).filter(Boolean);
+                              const lensSuggestions =
+                                focusedLensRowKey === row.rowKey && !row.lensId
+                                  ? lenses
+                                      .filter((l) => {
+                                        if (lTokens.length === 0) return true;
+                                        const hay =
+                                          `${l.brand_name} ${l.model_name} ${l.index_code || ""}`.toLowerCase();
+                                        return lTokens.every((tok) => hay.includes(tok));
+                                      })
+                                      .slice(0, 6)
+                                  : [];
+
+                              return (
+                                <>
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      value={row.lensQuery}
+                                      onFocus={() => setFocusedLensRowKey(row.rowKey)}
+                                      onBlur={() =>
+                                        setTimeout(() => {
+                                          setFocusedLensRowKey((cur) =>
+                                            cur === row.rowKey ? null : cur
+                                          );
+                                        }, 160)
+                                      }
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Enter" && lensSuggestions.length > 0) {
+                                          e.preventDefault();
+                                          assignLensToRow(idx, lensSuggestions[0]);
+                                        }
+                                      }}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setRows((prev) => {
+                                          const copy = [...prev];
+                                          const existing = copy[idx];
+                                          const cleared = val.trim() === "";
+                                          const updated: PosRow = {
+                                            ...existing,
+                                            lensQuery: val,
+                                            lensId: null,
+                                            lensInfo: val.trim(),
+                                            lensPrice: cleared ? 0 : existing.lensPrice,
+                                          };
+                                          const newTotal = getRowLineTotal(updated);
+                                          const pay = redistributeRowPayment(existing, newTotal);
+                                          copy[idx] = { ...updated, ...pay };
+                                          return copy;
+                                        });
+                                      }}
+                                      placeholder={idx === 0 ? "Cam ara..." : ""}
+                                      className={`h-9 min-w-[125px] flex-1 rounded-[8px] border px-2.5 text-[12.5px] font-medium transition focus:outline-none focus:ring-2 ${t.accentRing}/25 ${
+                                        row.lensId
+                                          ? `${t.accentSoft} ${t.borderStrong} ${t.text}`
+                                          : `${t.surface} ${t.border} ${t.text}`
+                                      }`}
+                                    />
+                                    {(row.lensId || row.lensQuery.trim()) && (
+                                      <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        title="Cam Fiyatı (TL)"
+                                        value={row.lensPrice || ""}
+                                        onChange={(e) => updateRowLensPrice(idx, e.target.value)}
+                                        placeholder="₺0"
+                                        className={`h-9 w-22 shrink-0 rounded-[8px] border ${t.borderStrong} ${t.surface} px-2 text-right font-mono text-[12px] font-semibold tabular-nums ${t.text} focus:outline-none focus:ring-2 ${t.accentRing}/25`}
+                                      />
+                                    )}
+                                  </div>
+
+                                  {lensSuggestions.length > 0 && (
+                                    <div
+                                      className={`absolute top-full right-2 left-2 z-30 mt-1 max-h-52 overflow-y-auto border ${t.borderStrong} ${t.surface} ${t.subRadius} shadow-lg`}
+                                    >
+                                      {lensSuggestions.map((l) => (
+                                        <button
+                                          key={l.id}
+                                          type="button"
+                                          onMouseDown={(e) => {
+                                            e.preventDefault();
+                                            assignLensToRow(idx, l);
+                                          }}
+                                          className={`flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-[12.5px] ${t.hover}`}
+                                        >
+                                          <div className="min-w-0">
+                                            <div className={`truncate font-semibold ${t.text}`}>
+                                              {l.brand_name} · {l.model_name}
+                                            </div>
+                                            {l.index_code && (
+                                              <div className={`font-mono text-[10.5px] ${t.faint}`}>
+                                                İndeks {l.index_code}
+                                              </div>
+                                            )}
+                                          </div>
+                                          <span className={`shrink-0 font-mono font-semibold ${t.accent}`}>
+                                            {Number(l.default_price || 0) > 0
+                                              ? fmtTL(l.default_price)
+                                              : "0 TL"}
+                                          </span>
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                </>
+                              );
+                            })()}
+                          </td>
+
                           {/* Adet */}
                           <td className="px-2 py-2 text-center">
                             {row.product ? (
@@ -1030,35 +1211,32 @@ export function OpticalPosForm({
                             )}
                           </td>
 
-                          {/* Nakit */}
                           <td className={`w-28 border-l ${t.border} px-2 py-2`}>
                             <input
                               type="number"
                               step="0.01"
-                              disabled={!row.product}
-                              value={row.product ? row.cash : ""}
+                              disabled={!row.product && !row.lensId}
+                              value={row.product || row.lensId ? row.cash : ""}
                               onChange={(e) => updateRowPayment(idx, "cash", e.target.value)}
                               placeholder="₺0"
                               className={`h-8.5 w-full rounded-[7px] border ${t.border} ${t.surface} px-2 text-right font-mono text-[12.5px] font-semibold tabular-nums ${t.green} focus:outline-none disabled:opacity-40`}
                             />
                           </td>
 
-                          {/* Kart */}
                           <td className="w-28 px-2 py-2">
                             <input
                               type="number"
                               step="0.01"
-                              disabled={!row.product}
-                              value={row.product ? row.card : ""}
+                              disabled={!row.product && !row.lensId}
+                              value={row.product || row.lensId ? row.card : ""}
                               onChange={(e) => updateRowPayment(idx, "card", e.target.value)}
                               placeholder="₺0"
                               className={`h-8.5 w-full rounded-[7px] border ${t.border} ${t.surface} px-2 text-right font-mono text-[12.5px] font-semibold tabular-nums ${t.accent} focus:outline-none disabled:opacity-40`}
                             />
                           </td>
 
-                          {/* Clear row */}
                           <td className="px-2 py-2 text-center">
-                            {row.product && (
+                            {(row.product || row.lensId || row.lensQuery.trim()) && (
                               <button
                                 type="button"
                                 onClick={() => clearRow(idx)}
@@ -1074,71 +1252,69 @@ export function OpticalPosForm({
                     })}
                   </tbody>
                 </table>
-                <div className={`border-t ${t.border} px-4 py-2.5`}>
-                  <V3Button
-                    skin={skin}
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => setRows((prev) => [...prev, makeEmptyRow(prev.length)])}
-                  >
-                    <Plus className="h-3.5 w-3.5" /> Satır Ekle
-                  </V3Button>
-                </div>
+            </div>
+
+            <div className={`flex flex-wrap items-center justify-between gap-4 border-t ${t.border} px-5 py-4`}>
+              <div>
+                <V3Button
+                  skin={skin}
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setRows((prev) => [...prev, makeEmptyRow(prev.length)])}
+                >
+                  <Plus className="h-3.5 w-3.5" /> Satır Ekle
+                </V3Button>
               </div>
 
-              {/* Right 3 cols: TOPLAM TUTAR Box (Image 1!) */}
-              <div className="flex flex-col justify-between p-5 lg:col-span-3">
-                <div className="text-center">
-                  <div className={`text-[12px] font-bold tracking-[0.06em] uppercase ${t.faint}`}>
-                    TOPLAM TUTAR
+              <div className="flex flex-wrap items-center gap-4 sm:gap-6">
+                <div className="flex items-center gap-5 text-[13px]">
+                  <div className="flex items-center gap-2">
+                    <span className={t.muted}>Nakit</span>
+                    <span className={`font-mono font-semibold tabular-nums ${t.green}`}>
+                      {fmtTL(totalCash)}
+                    </span>
                   </div>
-                  <div className="mt-4 font-mono text-[32px] font-extrabold tracking-[-0.03em] tabular-nums text-red-600 dark:text-red-400">
-                    {fmtTL(grandTotal)}
-                  </div>
-
-                  <div className={`mt-5 space-y-2 border-t ${t.border} pt-4 text-[13px]`}>
-                    <div className="flex items-center justify-between">
-                      <span className={t.muted}>Nakit</span>
-                      <span className={`font-mono font-semibold tabular-nums ${t.green}`}>
-                        {fmtTL(totalCash)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className={t.muted}>Kart</span>
-                      <span className={`font-mono font-semibold tabular-nums ${t.accent}`}>
-                        {fmtTL(totalCard)}
-                      </span>
-                    </div>
+                  <div className="flex items-center gap-2">
+                    <span className={t.muted}>Kart</span>
+                    <span className={`font-mono font-semibold tabular-nums ${t.accent}`}>
+                      {fmtTL(totalCard)}
+                    </span>
                   </div>
                 </div>
 
-                <div className="mt-6 space-y-2.5">
-                  <div className="grid grid-cols-2 gap-2">
-                    <V3Button
-                      skin={skin}
-                      size="sm"
-                      variant="secondary"
-                      disabled={filledRows.length === 0}
-                      onClick={() => setAllPayment("cash")}
-                    >
-                      <Wallet className="h-3.5 w-3.5" /> Nakit
-                    </V3Button>
-                    <V3Button
-                      skin={skin}
-                      size="sm"
-                      variant="secondary"
-                      disabled={filledRows.length === 0}
-                      onClick={() => setAllPayment("card")}
-                    >
-                      <CreditCard className="h-3.5 w-3.5" /> Kart
-                    </V3Button>
-                  </div>
+                <div className={`flex items-baseline gap-2.5 border-l ${t.border} pl-5`}>
+                  <span className={`text-[11px] font-bold tracking-[0.06em] uppercase ${t.faint}`}>
+                    TOPLAM TUTAR
+                  </span>
+                  <span className="font-mono text-[24px] font-extrabold tracking-[-0.03em] tabular-nums text-red-600 dark:text-red-400">
+                    {fmtTL(grandTotal)}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <V3Button
+                    skin={skin}
+                    size="sm"
+                    variant="secondary"
+                    disabled={filledRows.length === 0}
+                    onClick={() => setAllPayment("cash")}
+                  >
+                    <Wallet className="h-3.5 w-3.5" /> Nakit
+                  </V3Button>
+                  <V3Button
+                    skin={skin}
+                    size="sm"
+                    variant="secondary"
+                    disabled={filledRows.length === 0}
+                    onClick={() => setAllPayment("card")}
+                  >
+                    <CreditCard className="h-3.5 w-3.5" /> Kart
+                  </V3Button>
                   <V3Button
                     skin={skin}
                     type="submit"
                     variant="primary"
-                    size="lg"
-                    className="w-full"
+                    size="md"
                     disabled={submitting || filledRows.length === 0}
                   >
                     <CheckCircle2 className="h-4 w-4" />
@@ -1225,6 +1401,20 @@ export function OpticalPosForm({
                                 {s.customer_phone && (
                                   <div className={`font-mono text-[11px] ${t.faint}`}>
                                     {s.customer_phone}
+                                  </div>
+                                )}
+                                {s.items.some((it) => it.lens_info) && (
+                                  <div className="mt-0.5 flex flex-wrap gap-1">
+                                    {s.items
+                                      .filter((it) => it.lens_info)
+                                      .map((it) => (
+                                        <span
+                                          key={it.id}
+                                          className="inline-block rounded-[4px] bg-[#F5F5F5] px-1.5 py-0.5 font-mono text-[10.5px] text-[#525252] dark:bg-[#262626] dark:text-[#CCCCCC]"
+                                        >
+                                          Cam: {it.lens_info}
+                                        </span>
+                                      ))}
                                   </div>
                                 )}
                               </>

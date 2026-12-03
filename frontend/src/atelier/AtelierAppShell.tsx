@@ -51,6 +51,7 @@ export type AtelierActiveTab =
   | "dashboard_atakum"
   | "dashboard_meydan"
   | "pos"
+  | "daily_ledger"
   | "patients"
   | "invoices"
   | "products"
@@ -66,6 +67,7 @@ const TAB_TITLES: Record<AtelierActiveTab, string> = {
   dashboard_atakum: "Kasa Defteri · Atakum Şube",
   dashboard_meydan: "Kasa Defteri · Meydan Şube",
   pos: "Hızlı Satış",
+  daily_ledger: "Günlük Kasa Defteri",
   patients: "Hasta Takibi",
   invoices: "Faturalar",
   products: "Stok & Barkod",
@@ -216,6 +218,7 @@ export function AtelierAppShell(props: AtelierAppShellProps) {
     section: "ops" | "inv" | "sys";
   }> = [
     { id: "pos", label: "Hızlı Satış", icon: ShoppingBag, section: "ops" },
+    { id: "daily_ledger", label: "Günlük Kasa Defteri", icon: BookOpenCheck, section: "ops" },
     { id: "patients", label: "Hasta Takibi", icon: UserRound, section: "ops" },
     { id: "invoices", label: "Faturalar", icon: FileCode2, section: "inv" },
     { id: "products", label: "Stok & Barkod", icon: Barcode, section: "inv" },
@@ -549,7 +552,10 @@ export function AtelierAppShell(props: AtelierAppShellProps) {
             {activeTab === "dashboard_meydan" && (
               <AtelierBranchLedgerPage token={token} isAdmin={canSeeMeydan} branchId={2} />
             )}
-            {activeTab === "pos" && <OpticalPosForm skin="apple" token={token} />}
+            {activeTab === "pos" && <OpticalPosForm skin="apple" token={token} mode="form" />}
+            {activeTab === "daily_ledger" && (
+              <OpticalPosForm skin="apple" token={token} mode="history" />
+            )}
             {activeTab === "patients" && <PatientsPage skin="apple" token={token} />}
             {activeTab === "invoices" && (
               <InvoicesPage token={token} isAdmin={user.role === "ADMIN"} />

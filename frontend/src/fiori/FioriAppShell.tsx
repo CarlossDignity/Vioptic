@@ -17,6 +17,7 @@ export type FioriActiveTab =
   | "dashboard_atakum"
   | "dashboard_meydan"
   | "pos"
+  | "daily_ledger"
   | "patients"
   | "invoices"
   | "products"
@@ -32,6 +33,7 @@ const TAB_TITLES: Record<FioriActiveTab, string> = {
   dashboard_atakum: "Kasa Defteri · Atakum Şube",
   dashboard_meydan: "Kasa Defteri · Meydan Şube",
   pos: "Hızlı Satış",
+  daily_ledger: "Günlük Kasa Defteri",
   patients: "Hasta Takibi",
   invoices: "Faturalar",
   products: "Stok & Barkod",

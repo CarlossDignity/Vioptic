@@ -57,6 +57,7 @@ export type ActiveTab =
   | "dashboard_atakum"
   | "dashboard_meydan"
   | "pos"
+  | "daily_ledger"
   | "patients"
   | "invoices"
   | "products"
@@ -72,6 +73,7 @@ const TAB_TITLES: Record<ActiveTab, string> = {
   dashboard_atakum: "Kasa Defteri · Atakum Şube",
   dashboard_meydan: "Kasa Defteri · Meydan Şube",
   pos: "Hızlı Satış",
+  daily_ledger: "Günlük Kasa Defteri",
   patients: "Hasta Takibi",
   invoices: "Faturalar",
   products: "Stok & Barkod",
@@ -467,6 +469,7 @@ export default function App() {
       label: "Mağaza & Satış",
       items: [
         { id: "pos", label: "Hızlı Satış", icon: ShoppingBag },
+        { id: "daily_ledger", label: "Günlük Kasa Defteri", icon: BookOpenCheck },
         { id: "patients", label: "Hasta Takibi", icon: UserRound },
       ],
     },
@@ -982,7 +985,17 @@ export default function App() {
             {activeTab === "dashboard_meydan" && (
               <BranchLedgerDashboard skin="apple" token={token} isAdmin={isAdmin} branchId={2} />
             )}
-            {activeTab === "pos" && <OpticalPosForm key={`pos-${user.branch_id}`} skin="apple" token={token} />}
+            {activeTab === "pos" && (
+              <OpticalPosForm key={`pos-${user.branch_id}`} skin="apple" token={token} mode="form" />
+            )}
+            {activeTab === "daily_ledger" && (
+              <OpticalPosForm
+                key={`daily-ledger-${user.branch_id}`}
+                skin="apple"
+                token={token}
+                mode="history"
+              />
+            )}
             {activeTab === "patients" && <PatientsPage key={`pt-${user.branch_id}`} skin="apple" token={token} />}
             {activeTab === "invoices" && (
               <InvoicesPage key={`inv-${user.branch_id}`} token={token} isAdmin={isAdmin} />
