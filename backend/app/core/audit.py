@@ -16,7 +16,9 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.models.enums import AuditAction
 from app.models.models import AuditLog, User
 
-SENSITIVE_FIELDS = frozenset({"hashed_password", "password", "raw_xml"})
+SENSITIVE_FIELDS = frozenset(
+    {"hashed_password", "password", "raw_xml", "api_key", "api_secret", "webhook_secret"}
+)
 
 @dataclass
 class RequestAuditContext:
@@ -34,11 +36,11 @@ def get_audit_request_context() -> RequestAuditContext:
 class AuditContextMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next):
-        forwarded_for = request.headers.get("x-forwarded-for")
-        if forwarded_for:
-            ip_address = forwarded_for.split(",")[0].strip()
-        elif request.client:
-            ip_address = request.client.host
+        real_ip = (request.headers.get("x-real-ip") or "").strip()
+        if real_ip:
+            ip_address = real_ip[:45]
+        elif request.client and request.client.host:
+            ip_address = str(request.client.host)[:45]
         else:
             ip_address = None
 
@@ -130,18 +132,21 @@ async def record_audit_log(
     safe_new = to_json_safe(new_values) if new_values is not None else None
     diff = compute_diff(safe_old, safe_new)
 
+    resolved_ip = ip_address or ctx.ip_address
+    resolved_ua = user_agent or ctx.user_agent
+
     entry = AuditLog(
         user_id=resolved_user_id,
-        username_snapshot=resolved_username,
+        username_snapshot=resolved_username[:50] if resolved_username else None,
         action=action,
-        entity_type=entity_type,
-        entity_id=str(entity_id) if entity_id is not None else None,
+        entity_type=entity_type[:80],
+        entity_id=str(entity_id)[:64] if entity_id is not None else None,
         old_values=safe_old,
         new_values=safe_new,
         diff=diff,
-        ip_address=ip_address or ctx.ip_address,
-        user_agent=user_agent or ctx.user_agent,
-        description=description,
+        ip_address=resolved_ip[:45] if resolved_ip else None,
+        user_agent=resolved_ua[:512] if resolved_ua else None,
+        description=description[:500] if description else None,
     )
     db.add(entry)
     await db.flush()

@@ -1,16 +1,25 @@
 # Created by Vioniqa
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import Optional
+import re as _re
+from typing import Annotated, Any, Optional
+import uuid
 
-from fastapi import APIRouter, HTTPException, Query, status
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import selectinload
 
 from app.core.audit import record_audit_log
-from app.core.deps import DBSession, StaffOrAdminUser, resolve_user_permissions
+from app.core.deps import (
+    DBSession,
+    require_any_permission,
+    require_permission,
+    resolve_user_allowed_branch_ids,
+    resolve_user_permissions,
+)
+from app.core.tz import tr_day_bounds_utc, tr_now
 from app.models.enums import AuditAction, SaleStatus, UserRole
-from app.models.models import Patient, Product, SalesForm, SalesFormItem
+from app.models.models import Patient, Product, SalesForm, SalesFormItem, User
 from app.schemas.sale import (
     SalesFormCancelRequest,
     SalesFormCreate,
@@ -20,7 +29,35 @@ from app.schemas.sale import (
 )
 from app.services.pricing import round_money
 
+SalesViewer = Annotated[
+    User,
+    Depends(
+        require_any_permission(
+            ("pos", "view"),
+            ("daily_ledger", "view"),
+            ("cash_ledger", "view"),
+            ("executive_summary", "view"),
+        )
+    ),
+]
+SalesCreator = Annotated[User, Depends(require_permission("pos", "create"))]
+SalesEditor = Annotated[User, Depends(require_permission("pos", "edit"))]
+SalesCanceller = Annotated[User, Depends(require_permission("pos", "cancel"))]
+
 router = APIRouter(prefix="/sales", tags=["Digital Sales Form (POS)"])
+
+
+def _has_prescription_values(data: Any) -> bool:
+    if data is None:
+        return False
+    if isinstance(data, str):
+        return bool(data.strip())
+    if isinstance(data, dict):
+        return any(_has_prescription_values(v) for v in data.values())
+    if isinstance(data, (list, tuple)):
+        return any(_has_prescription_values(v) for v in data)
+    return bool(data)
+
 
 def _to_read(form: SalesForm) -> SalesFormRead:
     return SalesFormRead(
@@ -51,6 +88,7 @@ def _to_read(form: SalesForm) -> SalesFormRead:
                 product_name_snapshot=item.product_name_snapshot,
                 barcode_snapshot=item.barcode_snapshot,
                 lens_info=item.lens_info,
+                lens_price=item.lens_price,
                 quantity=item.quantity,
                 unit_sale_price=item.unit_sale_price,
                 line_total=item.line_total,
@@ -59,14 +97,10 @@ def _to_read(form: SalesForm) -> SalesFormRead:
         ],
     )
 
-async def _generate_form_no(db: DBSession, branch_id: int) -> str:
-    year = datetime.now(timezone.utc).year
-    count = (await db.execute(select(func.count(SalesForm.id)))).scalar_one()
-    return f"RO-S{branch_id}-{year}-{count + 1:05d}"
 
 @router.get("", response_model=list[SalesFormRead])
 async def list_sales(
-    user: StaffOrAdminUser,
+    user: SalesViewer,
     db: DBSession,
     limit: int = Query(default=50, ge=1, le=200),
     sale_date: Optional[date] = Query(default=None),
@@ -82,29 +116,37 @@ async def list_sales(
         )
     )
     perms = resolve_user_permissions(user)
+    allowed = resolve_user_allowed_branch_ids(user)
     can_view_all = user.role == UserRole.ADMIN or perms.get("executive_summary", {}).get("view", False)
+    can_cash_ledger = perms.get("cash_ledger", {}).get("view", False)
 
     if all_branches and can_view_all:
         if branch_id is not None:
             stmt = stmt.where(SalesForm.branch_id == branch_id)
-    elif branch_id is not None and can_view_all:
-        stmt = stmt.where(SalesForm.branch_id == branch_id)
+    elif branch_id is not None:
+        if can_view_all or (branch_id in allowed and (can_cash_ledger or branch_id == user.branch_id)):
+            stmt = stmt.where(SalesForm.branch_id == branch_id)
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Bu şubenin satışlarını görüntüleme yetkiniz bulunmamaktadır.",
+            )
     else:
         stmt = stmt.where(SalesForm.branch_id == user.branch_id)
 
     if sale_date is not None:
-        day_start = datetime.combine(sale_date, time.min, tzinfo=timezone.utc)
-        day_end = day_start + timedelta(days=1)
+        day_start, day_end = tr_day_bounds_utc(sale_date)
         stmt = stmt.where(SalesForm.created_at >= day_start, SalesForm.created_at < day_end)
 
     stmt = stmt.order_by(SalesForm.created_at.desc(), SalesForm.id.desc()).limit(limit)
     rows = (await db.execute(stmt)).scalars().all()
     return [_to_read(s) for s in rows]
 
+
 @router.post("", response_model=SalesFormRead, status_code=status.HTTP_201_CREATED)
 async def create_sale(
     payload: SalesFormCreate,
-    user: StaffOrAdminUser,
+    user: SalesCreator,
     db: DBSession,
 ) -> SalesFormRead:
     product_ids = [item.product_id for item in payload.items]
@@ -115,7 +157,10 @@ async def create_sale(
     )
     product_map = {p.id: p for p in products_res.scalars().all()}
 
-    prepared_items: list[tuple[Product, int, Decimal, Decimal, Optional[str]]] = []
+    perms = resolve_user_permissions(user)
+    can_override_price = user.role == UserRole.ADMIN or perms.get("products", {}).get("edit", False)
+
+    prepared_items: list[tuple[Product, int, Decimal, Decimal, Decimal, Optional[str]]] = []
     computed_total = Decimal("0.00")
 
     requested_qty: dict[int, int] = {}
@@ -148,10 +193,19 @@ async def create_sale(
         unit_price = round_money(
             line.unit_sale_price if line.unit_sale_price is not None else prod.sale_price
         )
-        line_total = round_money(unit_price * Decimal(line.quantity))
+        if not can_override_price and unit_price < round_money(prod.sale_price):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    f"Etiket fiyatının altında satış yetkiniz yok: "
+                    f"{prod.name or prod.model_code} (Etiket: {prod.sale_price} TL)."
+                ),
+            )
+        lens_price = round_money(line.lens_price or Decimal("0.00"))
+        line_total = round_money(unit_price * Decimal(line.quantity) + lens_price)
         computed_total += line_total
         clean_lens = (line.lens_info or "").strip() or None
-        prepared_items.append((prod, line.quantity, unit_price, line_total, clean_lens))
+        prepared_items.append((prod, line.quantity, unit_price, lens_price, line_total, clean_lens))
 
     cash = round_money(payload.cash_amount)
     card = round_money(payload.card_amount)
@@ -166,19 +220,17 @@ async def create_sale(
             ),
         )
 
-    import re as _re
-
     def _norm_phone(raw: str | None) -> str:
         if not raw:
             return ""
         d = _re.sub(r"\D", "", raw)
         return d[-10:] if len(d) > 10 else d
 
-    patient_id: int | None = None
     clean_name = payload.customer_name.strip()
     clean_phone = payload.customer_phone.strip() if payload.customer_phone else None
     clean_addr = payload.customer_address.strip() if payload.customer_address else None
     norm_phone = _norm_phone(clean_phone)
+    rx_has_values = _has_prescription_values(payload.prescription_data)
 
     patient_obj: Patient | None = None
     if payload.patient_id is not None:
@@ -204,7 +256,7 @@ async def create_sale(
 
     inferred_glasses = payload.has_glasses_rx
     inferred_lens = payload.has_lens_rx
-    for prod, _qty, _up, _lt, _lens_info in prepared_items:
+    for prod, _qty, _up, _lp, _lt, _lens_info in prepared_items:
         if _lens_info:
             inferred_glasses = True
         cat_val = (
@@ -231,7 +283,7 @@ async def create_sale(
             address=clean_addr,
             has_glasses_rx=inferred_glasses,
             has_lens_rx=inferred_lens,
-            prescription_data=payload.prescription_data,
+            prescription_data=payload.prescription_data if rx_has_values else None,
         )
         db.add(patient_obj)
         await db.flush()
@@ -242,16 +294,32 @@ async def create_sale(
             patient_obj.has_glasses_rx = True
         if inferred_lens:
             patient_obj.has_lens_rx = True
-        if payload.prescription_data:
+        if rx_has_values:
             patient_obj.prescription_data = payload.prescription_data
 
     patient_id = patient_obj.id
 
-    form_no = await _generate_form_no(db, user.branch_id)
+    for pid, total_qty in requested_qty.items():
+        prod = product_map[pid]
+        dec_res = await db.execute(
+            update(Product)
+            .where(
+                Product.id == pid,
+                Product.branch_id == user.branch_id,
+                Product.stock_quantity >= total_qty,
+            )
+            .values(stock_quantity=Product.stock_quantity - total_qty)
+        )
+        if (dec_res.rowcount or 0) != 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Yetersiz stok (eşzamanlı işlem): {prod.name or prod.model_code}.",
+            )
+
     sale = SalesForm(
         branch_id=user.branch_id,
         patient_id=patient_id,
-        form_no=form_no,
+        form_no=f"TMP-{uuid.uuid4().hex[:16]}",
         customer_name=clean_name,
         customer_phone=clean_phone,
         customer_address=clean_addr,
@@ -264,9 +332,9 @@ async def create_sale(
     )
     db.add(sale)
     await db.flush()
+    sale.form_no = f"RO-S{user.branch_id}-{tr_now().year}-{sale.id:05d}"
 
-    for prod, qty, unit_price, line_total, lens_info in prepared_items:
-        prod.stock_quantity -= qty
+    for prod, qty, unit_price, lens_price, line_total, lens_info in prepared_items:
         db.add(
             SalesFormItem(
                 sales_form_id=sale.id,
@@ -275,6 +343,7 @@ async def create_sale(
                 product_name_snapshot=prod.name or f"{prod.brand.name} {prod.model_code}",
                 barcode_snapshot=prod.barcode,
                 lens_info=lens_info,
+                lens_price=lens_price,
                 quantity=qty,
                 unit_sale_price=unit_price,
                 line_total=line_total,
@@ -305,7 +374,7 @@ async def create_sale(
 
     from app.services.marketplace import trigger_auto_marketplace_sync
 
-    await trigger_auto_marketplace_sync(db, [p.id for p, _, _, _, _ in prepared_items])
+    await trigger_auto_marketplace_sync(db, [p.id for p, _, _, _, _, _ in prepared_items])
 
     refreshed = (
         await db.execute(
@@ -320,21 +389,19 @@ async def create_sale(
     ).scalar_one()
     return _to_read(refreshed)
 
+
 @router.post("/{sale_id}/cancel", response_model=SalesFormRead)
 async def cancel_sale(
     sale_id: int,
     payload: SalesFormCancelRequest,
-    user: StaffOrAdminUser,
+    user: SalesCanceller,
     db: DBSession,
 ) -> SalesFormRead:
     sale = (
         await db.execute(
             select(SalesForm)
             .options(
-                selectinload(SalesForm.branch),
-                selectinload(SalesForm.staff),
-                selectinload(SalesForm.items).selectinload(SalesFormItem.brand),
-                selectinload(SalesForm.items).selectinload(SalesFormItem.product),
+                selectinload(SalesForm.items),
             )
             .where(SalesForm.id == sale_id)
         )
@@ -349,14 +416,33 @@ async def cancel_sale(
     if sale.status == SaleStatus.CANCELLED:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bu satış zaten iptal edilmiş.")
 
-    for item in sale.items:
-        if item.product is not None:
-            item.product.stock_quantity += item.quantity
+    cancel_reason = payload.reason.strip()
+    now_utc = datetime.now(timezone.utc)
+    upd = await db.execute(
+        update(SalesForm)
+        .where(
+            SalesForm.id == sale_id,
+            SalesForm.branch_id == user.branch_id,
+            SalesForm.status == SaleStatus.COMPLETED,
+        )
+        .values(
+            status=SaleStatus.CANCELLED,
+            cancelled_by_id=user.id,
+            cancelled_at=now_utc,
+            cancel_reason=cancel_reason,
+        )
+    )
+    if (upd.rowcount or 0) != 1:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bu satış zaten iptal edilmiş.")
 
-    sale.status = SaleStatus.CANCELLED
-    sale.cancelled_by_id = user.id
-    sale.cancelled_at = datetime.now(timezone.utc)
-    sale.cancel_reason = payload.reason.strip()
+    restored_pids: list[int] = []
+    for item in sale.items:
+        restored_pids.append(item.product_id)
+        await db.execute(
+            update(Product)
+            .where(Product.id == item.product_id)
+            .values(stock_quantity=Product.stock_quantity + item.quantity)
+        )
 
     await record_audit_log(
         db,
@@ -367,12 +453,18 @@ async def cancel_sale(
         old_values={"status": SaleStatus.COMPLETED.value},
         new_values={
             "status": SaleStatus.CANCELLED.value,
-            "cancel_reason": sale.cancel_reason,
+            "cancel_reason": cancel_reason,
             "total_amount": sale.total_amount,
         },
-        description=f"Satış iptal edildi ({sale.form_no}): {sale.cancel_reason}",
+        description=f"Satış iptal edildi ({sale.form_no}): {cancel_reason}",
     )
     await db.commit()
+
+    if restored_pids:
+        from app.services.marketplace import trigger_auto_marketplace_sync
+
+        await trigger_auto_marketplace_sync(db, restored_pids)
+
     refreshed = (
         await db.execute(
             select(SalesForm)
@@ -386,11 +478,12 @@ async def cancel_sale(
     ).scalar_one()
     return _to_read(refreshed)
 
+
 @router.patch("/{sale_id}", response_model=SalesFormRead)
 async def update_sale(
     sale_id: int,
     payload: SalesFormUpdate,
-    user: StaffOrAdminUser,
+    user: SalesEditor,
     db: DBSession,
 ) -> SalesFormRead:
     sale = (
@@ -438,14 +531,26 @@ async def update_sale(
     if payload.prescription_notes is not None:
         sale.prescription_notes = payload.prescription_notes.strip() or None
     if payload.lens_info is not None and primary_lens_item is not None:
-        primary_lens_item.lens_info = payload.lens_info.strip() or None
+        new_lens = payload.lens_info.strip() or None
+        primary_lens_item.lens_info = new_lens
+        for it in sale.items:
+            if it.id != primary_lens_item.id:
+                it.lens_info = None
 
     if payload.cash_amount is not None or payload.card_amount is not None:
         new_cash = round_money(payload.cash_amount if payload.cash_amount is not None else sale.cash_amount)
         new_card = round_money(payload.card_amount if payload.card_amount is not None else sale.card_amount)
+        new_total = round_money(new_cash + new_card)
+        perms = resolve_user_permissions(user)
+        can_edit_total = user.role == UserRole.ADMIN or perms.get("products", {}).get("edit", False)
+        if not can_edit_total and abs(new_total - sale.total_amount) > Decimal("0.01"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Satış toplam tutarını değiştirme yetkiniz yok; yalnızca nakit/kart dağılımını değiştirebilirsiniz.",
+            )
         sale.cash_amount = new_cash
         sale.card_amount = new_card
-        sale.total_amount = round_money(new_cash + new_card)
+        sale.total_amount = new_total
 
     new_values = {
         "customer_name": sale.customer_name,
@@ -460,7 +565,7 @@ async def update_sale(
 
     await record_audit_log(
         db,
-        action=AuditAction.SALE_CREATE,
+        action=AuditAction.SALE_UPDATE,
         entity_type="SalesForm",
         entity_id=sale.id,
         user=user,

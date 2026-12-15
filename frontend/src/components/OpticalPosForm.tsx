@@ -23,6 +23,7 @@ import {
 
 import { api } from "../services/api";
 import type { LensOption, Patient, PrescriptionData, Product, SalesForm } from "../types/erp";
+import { getIstanbulTodayIso, shiftIsoDate } from "../utils/date";
 import { BarcodeScannerModal } from "./BarcodeScannerModal";
 import { MiniCalendar } from "./MiniCalendar";
 import {
@@ -49,62 +50,46 @@ function fmtTL(val: string | number) {
   );
 }
 
-function getTodayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
-function shiftIsoDate(iso: string, deltaDays: number): string {
-  const [y, m, d] = iso.split("-").map(Number);
-  const dt = new Date(y, (m || 1) - 1, (d || 1) + deltaDays);
-  const ny = dt.getFullYear();
-  const nm = String(dt.getMonth() + 1).padStart(2, "0");
-  const nd = String(dt.getDate()).padStart(2, "0");
-  return `${ny}-${nm}-${nd}`;
-}
-
-function fmtTrDateLabel(iso: string): string {
-  const [y, m, d] = iso.split("-").map(Number);
-  if (!y || !m || !d) return iso;
-  try {
-    return new Intl.DateTimeFormat("tr-TR", {
-      day: "numeric",
-      month: "long",
-      year: "numeric",
-    }).format(new Date(y, m - 1, d));
-  } catch {
-    return iso;
-  }
-}
-
 function fmtSaleTime(iso: string): string {
   try {
     return new Intl.DateTimeFormat("tr-TR", {
       hour: "2-digit",
       minute: "2-digit",
+      timeZone: "Europe/Istanbul",
     }).format(new Date(iso));
   } catch {
     return "";
   }
 }
 
+function fmtTrDateLabel(iso: string): string {
+  const parts = iso.split("-");
+  if (parts.length !== 3) return iso;
+  return `${parts[2]}.${parts[1]}.${parts[0]}`;
+}
+
 function parseSaleLens(sale: SalesForm): { name: string; price: number } {
-  const rawItems = sale.items.map((it) => it.lens_info).filter((v): v is string => Boolean(v));
-  if (rawItems.length === 0) return { name: "", price: 0 };
   const names: string[] = [];
   let totalPrice = 0;
-  for (const raw of rawItems) {
+  for (const it of sale.items) {
+    const raw = (it.lens_info || "").trim();
+    const structuredPrice = Number(it.lens_price || 0);
+    if (structuredPrice > 0) {
+      totalPrice += structuredPrice;
+      const m = raw.match(/^(.*?)\s*\(₺\s*[\d.,]+\)\s*$/);
+      if (m && m[1].trim()) names.push(m[1].trim());
+      else if (raw) names.push(raw);
+      continue;
+    }
+    if (!raw) continue;
     const m = raw.match(/^(.*?)\s*\(₺\s*([\d.,]+)\)\s*$/);
     if (m) {
       if (m[1].trim()) names.push(m[1].trim());
       const normalized = m[2].replace(/\./g, "").replace(",", ".");
       const parsed = Number(normalized);
       if (Number.isFinite(parsed) && parsed > 0) totalPrice += parsed;
-    } else if (raw.trim()) {
-      names.push(raw.trim());
+    } else {
+      names.push(raw);
     }
   }
   return { name: names.join(", "), price: Number(totalPrice.toFixed(2)) };
@@ -172,13 +157,20 @@ export function OpticalPosForm({
   skin = "apple",
   token,
   mode = "form",
+  canCreate = true,
+  canEdit = true,
+  canCancel = true,
 }: {
   skin?: V3Skin;
   token: string;
   mode?: "form" | "history";
+  canCreate?: boolean;
+  canEdit?: boolean;
+  canCancel?: boolean;
 }) {
   const t = v3Vars(skin);
   const rowInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const patientCardRef = useRef<HTMLDivElement | null>(null);
 
   const view = mode;
   const [products, setProducts] = useState<Product[]>([]);
@@ -208,11 +200,28 @@ export function OpticalPosForm({
   const [msg, setMsg] = useState<{ status: "success" | "danger"; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Daily date filter for Son Satışlar
-  const todayIso = useMemo(() => getTodayIso(), []);
-  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayIso());
+  const todayIso = useMemo(() => getIstanbulTodayIso(), []);
+  const [selectedDate, setSelectedDate] = useState<string>(() => getIstanbulTodayIso());
   const [calendarOpen, setCalendarOpen] = useState(false);
   const calendarPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!patientLookupOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (patientCardRef.current && !patientCardRef.current.contains(e.target as Node)) {
+        setPatientLookupOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPatientLookupOpen(false);
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [patientLookupOpen]);
 
   useEffect(() => {
     if (!calendarOpen) return;
@@ -279,23 +288,37 @@ export function OpticalPosForm({
 
   const loadSalesForDate = useCallback(
     async (dateStr: string) => {
-      const s = await api.listSales(token, { saleDate: dateStr, limit: 200 });
-      setSales(s);
+      try {
+        const s = await api.listSales(token, { saleDate: dateStr, limit: 200 });
+        setSales(s);
+      } catch (err) {
+        setMsg({
+          status: "danger",
+          text: err instanceof Error ? err.message : "Satış kayıtları yüklenemedi.",
+        });
+      }
     },
     [token]
   );
 
   const load = useCallback(async () => {
-    const [p, s, pts, lns] = await Promise.all([
-      api.listProducts(token),
-      api.listSales(token, { saleDate: selectedDate, limit: 200 }),
-      api.listPatients(token).catch(() => [] as Patient[]),
-      api.listLenses(token).catch(() => [] as LensOption[]),
-    ]);
-    setProducts(p);
-    setSales(s);
-    setPatients(pts);
-    setLenses(lns);
+    try {
+      const [p, s, pts, lns] = await Promise.all([
+        api.listProducts(token),
+        api.listSales(token, { saleDate: selectedDate, limit: 200 }),
+        api.listPatients(token).catch(() => [] as Patient[]),
+        api.listLenses(token).catch(() => [] as LensOption[]),
+      ]);
+      setProducts(p);
+      setSales(s);
+      setPatients(pts);
+      setLenses(lns);
+    } catch (err) {
+      setMsg({
+        status: "danger",
+        text: err instanceof Error ? err.message : "POS verileri yüklenemedi.",
+      });
+    }
   }, [token, selectedDate]);
 
   useEffect(() => {
@@ -561,7 +584,7 @@ export function OpticalPosForm({
   const setAllPayment = (mode: "cash" | "card") => {
     setRows((prev) =>
       prev.map((r) => {
-        if (!r.product && !r.lensId) return r;
+        if (!r.product) return r;
         const lineTotal = getRowLineTotal(r);
         return {
           ...r,
@@ -573,14 +596,25 @@ export function OpticalPosForm({
   };
 
   const filledRows = rows.filter((r) => r.product !== null && r.quantity > 0);
-  const pricedRows = rows.filter((r) => (r.product !== null && r.quantity > 0) || r.lensPrice > 0);
-  const totalCash = pricedRows.reduce((sum, r) => sum + r.cash, 0);
-  const totalCard = pricedRows.reduce((sum, r) => sum + r.card, 0);
-  const grandTotal = filledRows.reduce((sum, r) => sum + r.quantity * r.unitPrice, 0);
+  const lensOnlyRows = rows.filter((r) => r.product === null && r.lensPrice > 0);
+  const totalCash = Number(filledRows.reduce((sum, r) => sum + r.cash, 0).toFixed(2));
+  const totalCard = Number(filledRows.reduce((sum, r) => sum + r.card, 0).toFixed(2));
+  const grandTotal = Number(filledRows.reduce((sum, r) => sum + getRowLineTotal(r), 0).toFixed(2));
 
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canCreate) {
+      setMsg({ status: "danger", text: "Satış oluşturma yetkiniz bulunmamaktadır." });
+      return;
+    }
     if (filledRows.length === 0) return;
+    if (lensOnlyRows.length > 0) {
+      setMsg({
+        status: "danger",
+        text: "Cam seçili satırda bir çerçeve / ürün de seçilmelidir (veya cam satırını temizleyin).",
+      });
+      return;
+    }
     const fullName = `${firstName} ${lastName}`.trim();
     if (fullName.length < 2) {
       setMsg({ status: "danger", text: "Lütfen hasta adı ve soyadını girin." });
@@ -617,8 +651,6 @@ export function OpticalPosForm({
         cash_amount: Number(totalCash.toFixed(2)),
         card_amount: Number(totalCard.toFixed(2)),
         items: filledRows.map((r) => {
-          const lineTotal = getRowLineTotal(r);
-          const effectiveUnitPrice = Number((lineTotal / r.quantity).toFixed(2));
           const lensDesc = r.lensInfo
             ? r.lensPrice > 0
               ? `${r.lensInfo} (${fmtTL(r.lensPrice)})`
@@ -627,8 +659,9 @@ export function OpticalPosForm({
           return {
             product_id: r.product!.id,
             quantity: r.quantity,
-            unit_sale_price: effectiveUnitPrice,
+            unit_sale_price: Number(r.unitPrice.toFixed(2)),
             lens_info: lensDesc,
+            lens_price: Number((r.lensPrice || 0).toFixed(2)),
           };
         }),
       });
@@ -789,7 +822,7 @@ export function OpticalPosForm({
                   )
                 }
               />
-              <div className="relative grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 sm:p-5">
+              <div ref={patientCardRef} className="relative grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 sm:p-5">
                 <V3FormField skin={skin} label="Adı" required>
                   <V3Input
                     skin={skin}
@@ -1108,14 +1141,21 @@ export function OpticalPosForm({
                                   const val = e.target.value;
                                   setRows((prev) => {
                                     const copy = [...prev];
-                                    copy[idx] = {
-                                      ...copy[idx],
+                                    const existing = copy[idx];
+                                    const clearedProduct = existing.product !== null;
+                                    const updated: PosRow = {
+                                      ...existing,
                                       query: val,
-                                      product: val === "" ? null : copy[idx].product,
-                                      quantity: val === "" ? 0 : copy[idx].quantity,
-                                      cash: val === "" ? 0 : copy[idx].cash,
-                                      card: val === "" ? 0 : copy[idx].card,
+                                      product: clearedProduct ? null : existing.product,
+                                      quantity: clearedProduct ? 0 : existing.quantity,
+                                      unitPrice: clearedProduct ? 0 : existing.unitPrice,
                                     };
+                                    const newTotal = getRowLineTotal(updated);
+                                    const pay =
+                                      newTotal > 0
+                                        ? redistributeRowPayment(existing, newTotal)
+                                        : { cash: 0, card: 0 };
+                                    copy[idx] = { ...updated, ...pay };
                                     return copy;
                                   });
                                 }}
@@ -1417,7 +1457,7 @@ export function OpticalPosForm({
                     type="submit"
                     variant="primary"
                     size="md"
-                    disabled={submitting || filledRows.length === 0}
+                    disabled={!canCreate || submitting || filledRows.length === 0}
                   >
                     <CheckCircle2 className="h-4 w-4" />
                     {submitting ? "Kaydediliyor..." : "Satışı Kaydet"}
@@ -1607,23 +1647,27 @@ export function OpticalPosForm({
                                 </div>
                               ) : (
                                 <div className="inline-flex items-center justify-end gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => openEditModal(s)}
-                                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[5px] border border-[#E0E0E0] bg-white px-2 text-[11.5px] font-medium text-[#262626] transition-colors hover:border-[#C0C0C0] hover:bg-[#F5F5F5] dark:border-[#333333] dark:bg-[#222222] dark:text-[#E5E5E5] dark:hover:bg-[#2A2A2A]"
-                                  >
-                                    <Pencil className="h-3 w-3" /> Düzenle
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setCancelTarget(s);
-                                      setCancelReason("Hasta iadesi");
-                                    }}
-                                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[5px] border border-[#F2D0D4] bg-[#FFF5F6] px-2 text-[11.5px] font-medium text-[#C72232] transition-colors hover:bg-[#FDE8EA] dark:border-[#4A2026] dark:bg-[#2A1518] dark:text-[#FF6B77] dark:hover:bg-[#3A1C20]"
-                                  >
-                                    <RotateCcw className="h-3 w-3" /> İptal
-                                  </button>
+                                  {canEdit && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditModal(s)}
+                                      className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[5px] border border-[#E0E0E0] bg-white px-2 text-[11.5px] font-medium text-[#262626] transition-colors hover:border-[#C0C0C0] hover:bg-[#F5F5F5] dark:border-[#333333] dark:bg-[#222222] dark:text-[#E5E5E5] dark:hover:bg-[#2A2A2A]"
+                                    >
+                                      <Pencil className="h-3 w-3" /> Düzenle
+                                    </button>
+                                  )}
+                                  {canCancel && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setCancelTarget(s);
+                                        setCancelReason("Hasta iadesi");
+                                      }}
+                                      className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[5px] border border-[#F2D0D4] bg-[#FFF5F6] px-2 text-[11.5px] font-medium text-[#C72232] transition-colors hover:bg-[#FDE8EA] dark:border-[#4A2026] dark:bg-[#2A1518] dark:text-[#FF6B77] dark:hover:bg-[#3A1C20]"
+                                    >
+                                      <RotateCcw className="h-3 w-3" /> İptal
+                                    </button>
+                                  )}
                                 </div>
                               )
                             ) : (

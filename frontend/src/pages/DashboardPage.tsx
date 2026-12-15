@@ -1,5 +1,6 @@
 /* Created by Vioniqa */
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { getIstanbulTodayIso, shiftIsoDate } from "../utils/date";
 import {
   BarChart3,
   Building2,
@@ -79,9 +80,7 @@ function fmtCompactTL(val: number) {
 }
 
 function shiftDate(iso: string, deltaDays: number) {
-  const [y, m, d] = iso.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
-  return dt.toISOString().slice(0, 10);
+  return shiftIsoDate(iso, deltaDays);
 }
 
 function formatDayShort(iso: string) {
@@ -105,7 +104,7 @@ export function DashboardPage({
   branches: Branch[];
   defaultBranchId: number;
 }) {
-  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayIso = useMemo(() => getIstanbulTodayIso(), []);
   const now = useMemo(() => new Date(), []);
 
   const branchList = useMemo<Branch[]>(

@@ -28,12 +28,16 @@ export function StaffPermissionsPanel({
   branches,
   onToggleUserBranch,
   onUserUpdated,
+  canManage = true,
+  isAdmin = false,
 }: {
   token: string;
   usersList: User[];
   branches: Branch[];
   onToggleUserBranch: (targetUser: User, branchId: number) => Promise<void>;
   onUserUpdated: (updated: User) => void;
+  canManage?: boolean;
+  isAdmin?: boolean;
 }) {
   const [selectedUserId, setSelectedUserId] = useState<number | null>(null);
   const [draft, setDraft] = useState<UserPermissions>({});
@@ -92,7 +96,7 @@ export function StaffPermissionsPanel({
   };
 
   const togglePermission = (screenKey: string, actionKey: string) => {
-    if (!selectedUser || selectedUser.role === "ADMIN") return;
+    if (!canManage || !selectedUser || selectedUser.role === "ADMIN") return;
     setDraft((prev) => {
       const next: UserPermissions = { ...prev };
       const curScreen = { ...(next[screenKey] || {}) };
@@ -117,7 +121,7 @@ export function StaffPermissionsPanel({
   };
 
   const applyPreset = (mode: "default" | "all") => {
-    if (!selectedUser || selectedUser.role === "ADMIN") return;
+    if (!canManage || !selectedUser || selectedUser.role === "ADMIN") return;
     const next: UserPermissions = {};
     for (const s of PERMISSION_SCREENS) {
       next[s.key] = {};
@@ -132,7 +136,7 @@ export function StaffPermissionsPanel({
   };
 
   const handleSave = async () => {
-    if (!selectedUser || selectedUser.role === "ADMIN") return;
+    if (!canManage || !selectedUser || selectedUser.role === "ADMIN") return;
     setSaving(true);
     setNotice(null);
     try {
@@ -218,7 +222,7 @@ export function StaffPermissionsPanel({
                           <button
                             key={b.id}
                             type="button"
-                            disabled={u.role === "ADMIN"}
+                            disabled={u.role === "ADMIN" || !canManage}
                             onClick={() => void onToggleUserBranch(u, b.id)}
                             className={`shrink-0 whitespace-nowrap cursor-pointer rounded-[3px] px-2.5 py-1 font-mono text-[11px] font-semibold transition disabled:cursor-default ${
                               has
@@ -270,43 +274,47 @@ export function StaffPermissionsPanel({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setResetOpen((prev) => !prev);
-                  setNewPassword("");
-                  setNotice(null);
-                }}
-                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[4px] border border-[#DCDCDC] bg-white px-2.5 text-[12px] font-medium text-[#525252] hover:border-[#171717] hover:text-[#171717] dark:border-[#333333] dark:bg-[#1E1E1E] dark:text-[#CCCCCC]"
-              >
-                <KeyRound className="h-3.5 w-3.5" /> Şifre Sıfırla
-              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetOpen((prev) => !prev);
+                    setNewPassword("");
+                    setNotice(null);
+                  }}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[4px] border border-[#DCDCDC] bg-white px-2.5 text-[12px] font-medium text-[#525252] hover:border-[#171717] hover:text-[#171717] dark:border-[#333333] dark:bg-[#1E1E1E] dark:text-[#CCCCCC]"
+                >
+                  <KeyRound className="h-3.5 w-3.5" /> Şifre Sıfırla
+                </button>
+              )}
               {selectedUser.role !== "ADMIN" ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => applyPreset("default")}
-                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[4px] border border-[#DCDCDC] bg-white px-2.5 text-[12px] font-medium text-[#525252] hover:border-[#171717] hover:text-[#171717] dark:border-[#333333] dark:bg-[#1E1E1E] dark:text-[#CCCCCC]"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" /> Varsayılan
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyPreset("all")}
-                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[4px] border border-[#DCDCDC] bg-white px-2.5 text-[12px] font-medium text-[#525252] hover:border-[#171717] hover:text-[#171717] dark:border-[#333333] dark:bg-[#1E1E1E] dark:text-[#CCCCCC]"
-                  >
-                    <Users className="h-3.5 w-3.5" /> Tümünü Aç
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!dirty || saving}
-                    onClick={() => void handleSave()}
-                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[4px] bg-[#C72232] px-3.5 text-[12px] font-semibold text-white transition hover:bg-[#A81B29] disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    <Save className="h-3.5 w-3.5" />
-                    {saving ? "Kaydediliyor..." : "Yetkileri Kaydet"}
-                  </button>
-                </>
+                canManage ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => applyPreset("default")}
+                      className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[4px] border border-[#DCDCDC] bg-white px-2.5 text-[12px] font-medium text-[#525252] hover:border-[#171717] hover:text-[#171717] dark:border-[#333333] dark:bg-[#1E1E1E] dark:text-[#CCCCCC]"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" /> Varsayılan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyPreset("all")}
+                      className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[4px] border border-[#DCDCDC] bg-white px-2.5 text-[12px] font-medium text-[#525252] hover:border-[#171717] hover:text-[#171717] dark:border-[#333333] dark:bg-[#1E1E1E] dark:text-[#CCCCCC]"
+                    >
+                      <Users className="h-3.5 w-3.5" /> Tümünü Aç
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!dirty || saving}
+                      onClick={() => void handleSave()}
+                      className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[4px] bg-[#C72232] px-3.5 text-[12px] font-semibold text-white transition hover:bg-[#A81B29] disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      {saving ? "Kaydediliyor..." : "Yetkileri Kaydet"}
+                    </button>
+                  </>
+                ) : null
               ) : (
                 <span className="inline-flex items-center gap-1.5 rounded-[4px] bg-[#F5F5F5] px-3 py-1.5 font-mono text-[11px] font-semibold text-[#525252] dark:bg-[#262626] dark:text-[#CCCCCC]">
                   <Lock className="h-3.5 w-3.5 text-[#C72232]" />
@@ -316,7 +324,7 @@ export function StaffPermissionsPanel({
             </div>
           </header>
 
-          {resetOpen && (
+          {resetOpen && isAdmin && (
             <form
               onSubmit={(e) => void handleResetPassword(e)}
               className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E6E6E6] bg-[#FAFAFA] px-5 py-3 dark:border-[#2A2A2A] dark:bg-[#1E1E1E]"
@@ -402,7 +410,7 @@ export function StaffPermissionsPanel({
                         <td className="px-4 py-3 text-center">
                           <button
                             type="button"
-                            disabled={selectedUser.role === "ADMIN"}
+                            disabled={selectedUser.role === "ADMIN" || !canManage}
                             onClick={() => togglePermission(screen.key, "view")}
                             className={`inline-flex h-7 min-w-[92px] cursor-pointer items-center justify-center gap-1.5 rounded-[4px] border px-2.5 font-mono text-[11px] font-semibold transition disabled:cursor-default ${
                               canView
@@ -431,7 +439,7 @@ export function StaffPermissionsPanel({
                                   <button
                                     key={act.key}
                                     type="button"
-                                    disabled={selectedUser.role === "ADMIN"}
+                                    disabled={selectedUser.role === "ADMIN" || !canManage}
                                     onClick={() => togglePermission(screen.key, act.key)}
                                     className={`inline-flex min-h-7 shrink-0 whitespace-nowrap cursor-pointer items-center gap-1.5 rounded-[4px] border px-2.5 py-1 text-[12px] font-medium transition disabled:cursor-default ${
                                       allowed

@@ -18,7 +18,13 @@ from app.core.deps import (
     resolve_user_allowed_branch_ids,
     resolve_user_permissions,
 )
-from app.core.security import create_access_token, decode_access_token, hash_password, verify_password
+from app.core.security import (
+    create_access_token,
+    decode_access_token,
+    get_dummy_password_hash,
+    hash_password,
+    verify_password,
+)
 from app.core.security_guard import login_guard, token_revocation
 from app.models.enums import AuditAction, UserRole
 from app.models.models import Branch, User
@@ -31,6 +37,7 @@ from app.schemas.auth import (
     TokenResponse,
     UpdateUserBranchesRequest,
     UpdateUserPermissionsRequest,
+    UserActiveUpdate,
     UserCreate,
     UserRead,
 )
@@ -76,10 +83,12 @@ def _to_user_read(
 def _client_ip(request: Request | None) -> str:
     if request is None:
         return "unknown"
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    real_ip = (request.headers.get("x-real-ip") or "").strip()
+    if real_ip:
+        return real_ip[:45]
+    if request.client and request.client.host:
+        return str(request.client.host)[:45]
+    return "unknown"
 
 async def _authenticate_and_issue_token(
     db: DBSession,
@@ -104,7 +113,12 @@ async def _authenticate_and_issue_token(
         .where(or_(func.lower(User.username) == normalized, func.lower(User.email) == normalized))
     )
     user = result.scalar_one_or_none()
-    if user is None or not verify_password(password, user.hashed_password):
+    if user is None:
+        verify_password(password, get_dummy_password_hash())
+        password_ok = False
+    else:
+        password_ok = verify_password(password, user.hashed_password)
+    if user is None or not password_ok:
         remaining = login_guard.record_failure(client_ip, username)
         await record_audit_log(
             db,
@@ -171,6 +185,7 @@ async def _authenticate_and_issue_token(
     token = create_access_token(
         subject=refreshed.id,
         role=refreshed.role.value,
+        token_version=int(refreshed.token_version or 1),
         extra_claims={"branch_id": effective_branch_id},
     )
     return TokenResponse(
@@ -211,6 +226,7 @@ async def login_json(
 @router.post("/switch-branch", response_model=TokenResponse)
 async def switch_branch(
     payload: SwitchBranchRequest,
+    token: Annotated[str, Depends(oauth2_scheme)],
     current_user: CurrentUser,
     db: DBSession,
 ) -> TokenResponse:
@@ -224,16 +240,50 @@ async def switch_branch(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Bu şubeye geçiş yetkiniz bulunmamaktadır.",
         )
+    if payload.branch_id == current_user.branch_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Zaten seçili şubedesiniz.",
+        )
+
+    old_exp_dt = None
+    try:
+        old_payload = decode_access_token(token)
+        old_exp = old_payload.get("exp")
+        if old_exp:
+            old_exp_dt = datetime.fromtimestamp(float(old_exp), tz=timezone.utc)
+        token_revocation.revoke(old_payload.get("jti") or "", old_exp)
+    except Exception:
+        pass
 
     target_branch = branch_map[payload.branch_id]
-    token = create_access_token(
+    await record_audit_log(
+        db,
+        action=AuditAction.BRANCH_SWITCH,
+        entity_type="User",
+        entity_id=current_user.id,
+        user=current_user,
+        old_values={"branch_id": current_user.branch_id},
+        new_values={"branch_id": target_branch.id},
+        description=f"{current_user.username} aktif şubesini değiştirdi: {target_branch.name}",
+    )
+    await db.commit()
+
+    new_token = create_access_token(
         subject=current_user.id,
         role=current_user.role.value,
+        expires_at=old_exp_dt,
+        token_version=int(current_user.token_version or 1),
         extra_claims={"branch_id": target_branch.id},
     )
+    remaining_minutes = (
+        max(1, int((old_exp_dt - datetime.now(timezone.utc)).total_seconds() // 60))
+        if old_exp_dt
+        else settings.ACCESS_TOKEN_EXPIRE_MINUTES
+    )
     return TokenResponse(
-        access_token=token,
-        expires_in_minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES,
+        access_token=new_token,
+        expires_in_minutes=remaining_minutes,
         user=_to_user_read(current_user, active_ids, override_branch=target_branch),
     )
 
@@ -262,6 +312,7 @@ async def logout(
 @router.post("/change-password", response_model=MessageResponse)
 async def change_own_password(
     payload: ChangePasswordRequest,
+    token: Annotated[str, Depends(oauth2_scheme)],
     current_user: CurrentUser,
     db: DBSession,
 ) -> MessageResponse:
@@ -271,16 +322,22 @@ async def change_own_password(
             detail="Mevcut şifreniz hatalı.",
         )
     current_user.hashed_password = hash_password(payload.new_password)
+    current_user.token_version = int(current_user.token_version or 1) + 1
+    try:
+        tok_payload = decode_access_token(token)
+        token_revocation.revoke(tok_payload.get("jti") or "", tok_payload.get("exp"))
+    except Exception:
+        pass
     await record_audit_log(
         db,
-        action=AuditAction.USER_CREATE,
+        action=AuditAction.USER_UPDATE,
         entity_type="User",
         entity_id=current_user.id,
         user=current_user,
-        description=f"{current_user.username} kendi şifresini güncelledi.",
+        description=f"{current_user.username} kendi şifresini güncelledi (tüm oturumlar sıfırlandı).",
     )
     await db.commit()
-    return MessageResponse(message="Şifreniz başarıyla güncellendi.")
+    return MessageResponse(message="Şifreniz başarıyla güncellendi. Lütfen tekrar giriş yapın.")
 
 @router.patch("/users/{user_id}/password", response_model=MessageResponse)
 async def admin_reset_password(
@@ -293,9 +350,10 @@ async def admin_reset_password(
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Kullanıcı bulunamadı.")
     target.hashed_password = hash_password(payload.new_password)
+    target.token_version = int(target.token_version or 1) + 1
     await record_audit_log(
         db,
-        action=AuditAction.USER_CREATE,
+        action=AuditAction.USER_UPDATE,
         entity_type="User",
         entity_id=target.id,
         user=admin,
@@ -303,6 +361,48 @@ async def admin_reset_password(
     )
     await db.commit()
     return MessageResponse(message=f"{target.full_name} için yeni şifre kaydedildi.")
+
+@router.patch("/users/{user_id}/active", response_model=UserRead)
+async def admin_set_user_active(
+    user_id: int,
+    payload: UserActiveUpdate,
+    admin: AdminUser,
+    db: DBSession,
+) -> UserRead:
+    target = (
+        await db.execute(
+            select(User).options(selectinload(User.branch)).where(User.id == user_id)
+        )
+    ).scalar_one_or_none()
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Kullanıcı bulunamadı.")
+    if target.id == admin.id and not payload.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Kendi yönetici hesabınızı pasife alamazsınız.",
+        )
+    old_active = target.is_active
+    target.is_active = payload.is_active
+    if not payload.is_active:
+        target.token_version = int(target.token_version or 1) + 1
+    await record_audit_log(
+        db,
+        action=AuditAction.USER_UPDATE,
+        entity_type="User",
+        entity_id=target.id,
+        user=admin,
+        old_values={"is_active": old_active},
+        new_values={"is_active": target.is_active},
+        description=f"{admin.username}, {target.username} hesabını {'aktif' if target.is_active else 'pasif'} yaptı.",
+    )
+    await db.commit()
+    active_ids = [b.id for b in await _get_active_branches(db)]
+    refreshed = (
+        await db.execute(
+            select(User).options(selectinload(User.branch)).where(User.id == target.id)
+        )
+    ).scalar_one()
+    return _to_user_read(refreshed, active_ids)
 
 @router.get("/me", response_model=UserRead)
 async def get_me(current_user: CurrentUser, db: DBSession) -> UserRead:
@@ -327,9 +427,26 @@ async def create_user(
     admin: UsersManager,
     db: DBSession,
 ) -> UserRead:
+    if admin.role != UserRole.ADMIN and payload.role == UserRole.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Yalnızca sistem yöneticileri ADMIN rolünde kullanıcı oluşturabilir.",
+        )
+    if admin.role != UserRole.ADMIN and isinstance(payload.permissions, dict):
+        if payload.permissions.get("users", {}).get("manage") or payload.permissions.get("audit", {}).get("view"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Kullanıcı yönetimi veya denetim yetkisi yalnızca ADMIN tarafından verilebilir.",
+            )
+
+    norm_username = payload.username.strip()
+    norm_email = str(payload.email).strip().lower()
     existing = await db.execute(
         select(User).where(
-            or_(User.username == payload.username, User.email == payload.email)
+            or_(
+                func.lower(User.username) == norm_username.lower(),
+                func.lower(User.email) == norm_email,
+            )
         )
     )
     if existing.scalar_one_or_none() is not None:
@@ -364,8 +481,8 @@ async def create_user(
         )
 
     new_user = User(
-        username=payload.username.strip(),
-        email=payload.email.lower(),
+        username=norm_username,
+        email=norm_email,
         full_name=payload.full_name.strip(),
         hashed_password=hash_password(payload.password),
         role=payload.role,
@@ -374,6 +491,8 @@ async def create_user(
         permissions=payload.permissions,
         is_active=True,
     )
+    if new_user.role != UserRole.ADMIN and payload.permissions is not None:
+        new_user.permissions = resolve_user_permissions(new_user)
     db.add(new_user)
     await db.flush()
 
@@ -417,15 +536,26 @@ async def update_user_branches(
     ).scalar_one_or_none()
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Kullanıcı bulunamadı.")
+    if user.role == UserRole.ADMIN and admin.role != UserRole.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Yönetici hesaplarının şube yetkisi değiştirilemez.",
+        )
+    if user.id == admin.id and admin.role != UserRole.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Kendi şube yetkinizi değiştiremezsiniz.",
+        )
 
     old_allowed = resolve_user_allowed_branch_ids(user, sorted(valid_ids))
     user.allowed_branch_ids = cleaned
     if user.branch_id not in cleaned:
         user.branch_id = cleaned[0]
+    user.token_version = int(user.token_version or 1) + 1
 
     await record_audit_log(
         db,
-        action=AuditAction.USER_CREATE,
+        action=AuditAction.USER_UPDATE,
         entity_type="User",
         entity_id=user.id,
         user=admin,
@@ -463,15 +593,27 @@ async def update_user_permissions(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Yönetici (ADMIN) hesapları tüm ekran ve işlemlere tam yetkilidir.",
         )
+    if user.id == admin.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Kendi yetki matrisinizi değiştiremezsiniz.",
+        )
+    if admin.role != UserRole.ADMIN:
+        if payload.permissions.get("users", {}).get("manage") or payload.permissions.get("audit", {}).get("view"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Kullanıcı yönetimi veya denetim yetkisi yalnızca ADMIN tarafından verilebilir.",
+            )
 
     old_perms = resolve_user_permissions(user)
     user.permissions = payload.permissions
     new_perms = resolve_user_permissions(user)
     user.permissions = new_perms
+    user.token_version = int(user.token_version or 1) + 1
 
     await record_audit_log(
         db,
-        action=AuditAction.USER_CREATE,
+        action=AuditAction.USER_UPDATE,
         entity_type="User",
         entity_id=user.id,
         user=admin,

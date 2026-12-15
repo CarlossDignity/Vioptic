@@ -10,6 +10,9 @@ from app.models.enums import AuditAction, RoundingRule
 from app.models.models import (
     AuditLog,
     Brand,
+    LensOption,
+    MarketplaceProcessedOrder,
+    MarketplaceSyncLog,
     Patient,
     Product,
     PurchaseInvoice,
@@ -37,6 +40,8 @@ async def get_data_counts(
         "invoices": await _cnt(PurchaseInvoice),
         "brands": await _cnt(Brand),
         "suppliers": await _cnt(Supplier),
+        "lenses": await _cnt(LensOption),
+        "marketplace_logs": await _cnt(MarketplaceSyncLog),
         "audit_logs": await _cnt(AuditLog),
     }
 
@@ -59,10 +64,14 @@ async def clear_data_target(
     elif target == "invoices":
         await db.execute(delete(PurchaseInvoiceItem))
         await db.execute(delete(PurchaseInvoice))
-        await db.execute(delete(SupplierBrand).where(SupplierBrand.supplier_id.in_(
-            select(Supplier.id).where(Supplier.is_active.is_(False))
-        )))
-        await db.execute(delete(Supplier).where(Supplier.is_active.is_(False)))
+        orphan_supplier_ids = select(Supplier.id).where(
+            Supplier.is_active.is_(False),
+            ~Supplier.id.in_(
+                select(Product.supplier_id).where(Product.supplier_id.is_not(None))
+            ),
+        )
+        await db.execute(delete(SupplierBrand).where(SupplierBrand.supplier_id.in_(orphan_supplier_ids)))
+        await db.execute(delete(Supplier).where(Supplier.id.in_(orphan_supplier_ids)))
         msg = "Tüm faturalar temizlendi."
 
     elif target == "products":
@@ -109,10 +118,18 @@ async def clear_data_target(
         await db.execute(delete(Supplier))
         msg = "Tüm tedarikçiler temizlendi."
 
+    elif target == "lenses":
+        await db.execute(delete(LensOption))
+        msg = "Tüm cam kataloğu kayıtları temizlendi."
+
+    elif target == "marketplace_logs":
+        await db.execute(delete(MarketplaceSyncLog))
+        await db.execute(delete(MarketplaceProcessedOrder))
+        msg = "Tüm pazaryeri senkronizasyon günlükleri temizlendi."
+
     elif target == "audit_logs":
         await db.execute(delete(AuditLog))
-        await db.commit()
-        return {"message": "Tüm denetim kayıtları temizlendi."}
+        msg = "Tüm denetim kayıtları temizlendi."
 
     elif target == "all":
         await db.execute(delete(SalesFormItem))
@@ -124,9 +141,11 @@ async def clear_data_target(
         await db.execute(delete(SupplierBrand))
         await db.execute(delete(Brand))
         await db.execute(delete(Supplier))
+        await db.execute(delete(LensOption))
+        await db.execute(delete(MarketplaceSyncLog))
+        await db.execute(delete(MarketplaceProcessedOrder))
         await db.execute(delete(AuditLog))
-        await db.commit()
-        return {"message": "Tüm operasyonel veriler sıfırlandı (kullanıcılar ve şubeler korundu)."}
+        msg = "Tüm operasyonel veriler sıfırlandı (kullanıcılar ve şubeler korundu)."
 
     else:
         raise HTTPException(
@@ -136,7 +155,7 @@ async def clear_data_target(
 
     await record_audit_log(
         db,
-        action=AuditAction.USER_CREATE,
+        action=AuditAction.USER_UPDATE,
         entity_type="AdminData",
         entity_id=target,
         user=admin,

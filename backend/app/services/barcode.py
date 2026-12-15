@@ -38,12 +38,12 @@ def _zpl_escape(text: str) -> str:
         "İ": "I", "ı": "i", "Ğ": "G", "ğ": "g",
         "Ü": "U", "ü": "u", "Ş": "S", "ş": "s",
         "Ö": "O", "ö": "o", "Ç": "C", "ç": "c",
-        "^": " ", "~": " ",
+        "^": " ", "~": " ", "\r": " ", "\n": " ", "\t": " ",
     }
     out = text or ""
     for src, dst in replacements.items():
         out = out.replace(src, dst)
-    return out
+    return "".join(ch for ch in out if 32 <= ord(ch) <= 126)
 
 def generate_optical_label_zpl(
     *,
@@ -61,12 +61,17 @@ def generate_optical_label_zpl(
     model_line = _zpl_escape(
         " ".join(part for part in [brand_code, model_code, color_code, ekartman] if part)
     )
+    safe_barcode = _zpl_escape(barcode).replace(" ", "")
     price_str = f"{sale_price:,.2f} TL".replace(",", "X").replace(".", ",").replace("X", ".")
     is_large = label_size == "80x12"
 
     pw = 640 if is_large else 560
     ll = 96 if is_large else 80
-    barcode_cmd = "^BEN,32,Y,N" if barcode_type == BarcodeType.EAN13 and len(barcode) == 13 else "^BCN,32,Y,N,N"
+    barcode_cmd = (
+        "^BEN,32,Y,N"
+        if barcode_type == BarcodeType.EAN13 and len(safe_barcode) == 13 and safe_barcode.isdigit()
+        else "^BCN,32,Y,N,N"
+    )
 
     x_right = 335 if is_large else 290
     y_model = 32 if is_large else 26
@@ -81,7 +86,7 @@ def generate_optical_label_zpl(
         f"^FO14,8^A0N,18,18^FD{store}^FS",
         f"^FO14,{y_model}^A0N,16,16^FD{model_line[:32]}^FS",
         f"^FO14,{y_price}^A0N,22,22^FD{price_str}^FS",
-        f"^FO{x_right},12^BY1,2,32{barcode_cmd}^FD{barcode}^FS",
+        f"^FO{x_right},12^BY1,2,32{barcode_cmd}^FD{safe_barcode}^FS",
         "^XZ",
     ]
     return "\n".join(lines)

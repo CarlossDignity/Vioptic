@@ -6,8 +6,14 @@ from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import selectinload
 
 from app.core.audit import model_to_dict, record_audit_log
-from app.core.deps import AdminUser, DBSession, StaffOrAdminUser, require_permission
-from app.models.enums import AuditAction
+from app.core.deps import (
+    AdminUser,
+    DBSession,
+    StaffOrAdminUser,
+    require_permission,
+    resolve_user_allowed_branch_ids,
+)
+from app.models.enums import AuditAction, UserRole
 from app.models.models import Brand, Product, PurchaseInvoiceItem, SupplierBrand, User
 from app.schemas.brand import BrandCreate, BrandRead, BrandUpdate
 from app.services.pricing import calculate_suggested_sale_price
@@ -110,21 +116,41 @@ async def update_brand(
 
     old_snapshot = model_to_dict(brand)
     update_data = payload.model_dump(exclude_unset=True, exclude={"recalculate_product_prices"})
-    if "short_code" in update_data and update_data["short_code"]:
+    non_null_fields = {"name", "short_code", "profit_margin_percent", "rounding_rule", "is_active"}
+    for f in non_null_fields:
+        if f in update_data and update_data[f] is None:
+            update_data.pop(f)
+    if "name" in update_data:
+        update_data["name"] = update_data["name"].strip()
+    if "short_code" in update_data:
         update_data["short_code"] = update_data["short_code"].strip().upper()
+    if "name" in update_data or "short_code" in update_data:
+        checks = []
+        if "name" in update_data:
+            checks.append(Brand.name == update_data["name"])
+        if "short_code" in update_data:
+            checks.append(Brand.short_code == update_data["short_code"])
+        dup = (
+            await db.execute(select(Brand.id).where(Brand.id != brand_id, or_(*checks)))
+        ).scalars().first()
+        if dup is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Bu marka adı veya kısa kod başka bir markada zaten kayıtlı.",
+            )
     for field, val in update_data.items():
         setattr(brand, field, val)
 
     recalculated = 0
     if payload.recalculate_product_prices:
-        products = (
-            await db.execute(
-                select(Product).where(
-                    Product.brand_id == brand.id,
-                    Product.is_manual_price.is_(False),
-                )
-            )
-        ).scalars().all()
+        prod_stmt = select(Product).where(
+            Product.brand_id == brand.id,
+            Product.is_manual_price.is_(False),
+        )
+        if admin.role != UserRole.ADMIN:
+            allowed_branches = resolve_user_allowed_branch_ids(admin)
+            prod_stmt = prod_stmt.where(Product.branch_id.in_(allowed_branches))
+        products = (await db.execute(prod_stmt)).scalars().all()
         for prod in products:
             prod.sale_price = calculate_suggested_sale_price(
                 prod.net_cost_price,
@@ -189,7 +215,7 @@ async def delete_brand(
     await db.delete(brand)
     await record_audit_log(
         db,
-        action=AuditAction.BRAND_UPDATE,
+        action=AuditAction.BRAND_DELETE,
         entity_type="Brand",
         entity_id=brand_id,
         user=admin,

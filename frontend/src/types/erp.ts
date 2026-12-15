@@ -211,6 +211,7 @@ export interface SalesFormItem {
   product_name_snapshot: string | null;
   barcode_snapshot: string | null;
   lens_info?: string | null;
+  lens_price?: string;
   quantity: number;
   unit_sale_price: string;
   line_total: string;

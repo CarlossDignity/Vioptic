@@ -69,13 +69,13 @@ class InvoiceApproveLineOverride(BaseModel):
     item_id: int
     skip: bool = False
     brand_id: Optional[int] = None
-    parsed_model_code: Optional[str] = None
-    parsed_color_code: Optional[str] = None
-    parsed_ekartman: Optional[str] = None
-    parsed_gender: Optional[str] = None
-    parsed_category: Optional[str] = None
-    custom_sku: Optional[str] = None
-    final_sale_price: Optional[Decimal] = Field(default=None, ge=0)
+    parsed_model_code: Optional[str] = Field(default=None, max_length=80)
+    parsed_color_code: Optional[str] = Field(default=None, max_length=50)
+    parsed_ekartman: Optional[str] = Field(default=None, max_length=32)
+    parsed_gender: Optional[str] = Field(default=None, max_length=20)
+    parsed_category: Optional[str] = Field(default=None, max_length=30)
+    custom_sku: Optional[str] = Field(default=None, max_length=64)
+    final_sale_price: Optional[Decimal] = Field(default=None, ge=0, le=Decimal("9999999999.99"))
 
 class InvoiceApproveRequest(BaseModel):
     items: list[InvoiceApproveLineOverride] = Field(default_factory=list)
@@ -114,3 +114,14 @@ class EDMImportUUIDsRequest(BaseModel):
     uuids: list[str] = Field(..., min_length=1, max_length=30)
     direction: str = "IN"
     auto_approve: bool = False
+
+
+class EDMPreviewHtmlRequest(BaseModel):
+    invoice_uuid: str = Field(..., min_length=6, max_length=80)
+    direction: str = "IN"
+
+
+class InvoiceHtmlPreviewRead(BaseModel):
+    invoice_number: Optional[str] = None
+    invoice_uuid: Optional[str] = None
+    html: str

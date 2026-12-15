@@ -128,22 +128,29 @@ def detect_optical_category(
     seller_code: Optional[str] = None,
     profile_id: Optional[str] = None,
     has_uts: bool = False,
+    supplier_name: Optional[str] = None,
 ) -> str:
     u = (fix_turkish_mojibake(text) or "").upper()
     s = (seller_code or "").strip().upper()
     prof = (profile_id or "").strip().upper()
+    sup = (fix_turkish_mojibake(supplier_name) or "").upper()
 
     if (
         any(kw in u for kw, _ in CONTACT_LENS_BRAND_KEYWORDS)
         or re.search(r"\b(KONTAKT|CONTACT\s*LENS|ASTIGMA|TORIC|TORİK|MULTIFOCAL|LENS)\b", u)
         or s.startswith("CL")
-        or (prof == "ILAC_TIBBICIHAZ" and has_uts)
     ):
         return "CONTACT_LENS"
 
-    if re.search(
-        r"\b(CAM|ORGANİK|ORGANIK|PROGRESİF|PROGRESIF|BİFOKAL|BIFOKAL|POLİKARBON|POLIKARBON|ESSILOR|HOYA|ZEISS|SEIKO|RODENSTOCK|1\.56|1\.60|1\.67|1\.74)\b",
-        u,
+    if (
+        re.search(
+            r"\b(CAM|ORGANİK|ORGANIK|PROGRESİF|PROGRESIF|BİFOKAL|BIFOKAL|POLİKARBON|POLIKARBON|SHMC|HMC|SUNCONTROL|PHOTOCHROMIC|PHOTOCROMIC|TRANSITIONS|ANTİREFLE|ANTIREFLE|BLUECONTROL|BLUE\s*CUT|ESSILOR|HOYA|ZEISS|SEIKO|RODENSTOCK|1\.50|1\.56|1\.60|1\.61|1\.67|1\.74)\b",
+            u,
+        )
+        or "GÖZLÜK CAM" in sup
+        or "GOZLUK CAM" in sup
+        or "OPTİK CAM" in sup
+        or "OPTIK CAM" in sup
     ):
         return "LENS"
 
@@ -161,6 +168,9 @@ def detect_optical_category(
 
     if s and re.search(r"[0-9][VO]$", s):
         return "OPTICAL_FRAME"
+
+    if prof == "ILAC_TIBBICIHAZ" and has_uts:
+        return "CONTACT_LENS"
     return "SUNGLASSES"
 
 def should_skip_invoice_line(
@@ -381,11 +391,11 @@ def parse_ubl_tr_invoice(xml_content: bytes | str) -> ParsedUBLInvoice:
     address = ", ".join(p for p in [street, district, city] if p) or None
 
     supplier = ParsedSupplier(
-        vkn=vkn.strip(),
-        name=fix_turkish_mojibake(supplier_name.strip()) or supplier_name.strip(),
-        tax_office=fix_turkish_mojibake(_text(party, "./cac:PartyTaxScheme/cac:TaxScheme/cbc:Name")),
-        phone=_text(party, "./cac:Contact/cbc:Telephone"),
-        email=_text(party, "./cac:Contact/cbc:ElectronicMail"),
+        vkn=vkn.strip()[:11],
+        name=(fix_turkish_mojibake(supplier_name.strip()) or supplier_name.strip())[:255],
+        tax_office=(fix_turkish_mojibake(_text(party, "./cac:PartyTaxScheme/cac:TaxScheme/cbc:Name")) or "")[:120] or None,
+        phone=(_text(party, "./cac:Contact/cbc:Telephone") or "")[:30] or None,
+        email=(_text(party, "./cac:Contact/cbc:ElectronicMail") or "")[:255] or None,
         address=fix_turkish_mojibake(address),
     )
 
@@ -410,9 +420,26 @@ def parse_ubl_tr_invoice(xml_content: bytes | str) -> ParsedUBLInvoice:
     items: list[ParsedInvoiceLine] = []
     skipped_lines_count = 0
     for line in line_nodes:
-        raw_name_orig = _text(line, "./cac:Item/cbc:Name") or f"Satır {len(items) + 1}"
+        item_name = _text(line, "./cac:Item/cbc:Name") or ""
+        item_desc = _text(line, "./cac:Item/cbc:Description") or ""
+        xml_brand_name = _text(line, "./cac:Item/cbc:BrandName") or ""
+        xml_model_name = _text(line, "./cac:Item/cbc:ModelName") or ""
         seller_code = _text(line, "./cac:Item/cac:SellersItemIdentification/cbc:ID")
+        if item_desc and item_name:
+            if item_name.lower() in item_desc.lower() or (
+                seller_code and item_name.strip().lower() == seller_code.strip().lower()
+            ):
+                raw_name_orig = item_desc
+            elif item_desc.lower() in item_name.lower():
+                raw_name_orig = item_name
+            else:
+                raw_name_orig = f"{item_name} — {item_desc}"
+        else:
+            raw_name_orig = item_desc or item_name or f"Satır {len(items) + 1}"
         qty_dec = _decimal(line, "./cbc:InvoicedQuantity", "1")
+        if qty_dec <= Decimal("0"):
+            skipped_lines_count += 1
+            continue
         quantity = max(int(qty_dec), 1)
 
         unit_price = _decimal(line, "./cac:Price/cbc:PriceAmount")
@@ -430,19 +457,21 @@ def parse_ubl_tr_invoice(xml_content: bytes | str) -> ParsedUBLInvoice:
             indicator = (_text(ac, "./cbc:ChargeIndicator") or "false").lower()
             if indicator == "false":
                 discount_amount += _decimal(ac, "./cbc:Amount")
-                mult = _decimal(ac, "./cbc:MultiplierFactorNumeric")
-                if mult > Decimal("0"):
-                    discount_rate = round_money(mult * Decimal("100") if mult <= Decimal("1") else mult)
 
-        if discount_amount == Decimal("0.00") and unit_price * Decimal(quantity) > line_ext > Decimal("0.00"):
-            discount_amount = round_money(unit_price * Decimal(quantity) - line_ext)
+        gross_line = unit_price * Decimal(quantity)
+        if discount_amount == Decimal("0.00") and gross_line > line_ext > Decimal("0.00"):
+            discount_amount = round_money(gross_line - line_ext)
 
-        if discount_rate == Decimal("0.00") and discount_amount > Decimal("0.00") and unit_price > Decimal("0.00"):
-            discount_rate = round_money((discount_amount / (unit_price * Decimal(quantity))) * Decimal("100"))
+        if discount_amount > Decimal("0.00") and gross_line > Decimal("0.00"):
+            eff_rate = (discount_amount / gross_line) * Decimal("100")
+            discount_rate = min(round_money(eff_rate), Decimal("999.99"))
 
-        vat_rate = _decimal(line, "./cac:TaxTotal/cac:TaxSubtotal/cbc:Percent", invoice_default_vat_str)
+        vat_rate = min(
+            max(_decimal(line, "./cac:TaxTotal/cac:TaxSubtotal/cbc:Percent", invoice_default_vat_str), Decimal("0.00")),
+            Decimal("100.00"),
+        )
         vat_amount_raw = _text(line, "./cac:TaxTotal/cbc:TaxAmount")
-        vat_amount = Decimal(vat_amount_raw.replace(",", ".")) if vat_amount_raw else None
+        vat_amount = _decimal(line, "./cac:TaxTotal/cbc:TaxAmount") if vat_amount_raw else None
 
         net_cost = calculate_net_unit_cost(
             unit_price_excl_vat=unit_price,
@@ -468,23 +497,28 @@ def parse_ubl_tr_invoice(xml_content: bytes | str) -> ParsedUBLInvoice:
         brand_hint, model_code, color_code, ekartman, cleaned_name = parse_optical_item_attributes(
             raw_name_orig, seller_code
         )
+        if xml_brand_name:
+            brand_hint = (fix_turkish_mojibake(xml_brand_name) or xml_brand_name).strip()[:120]
+        if xml_model_name and not model_code:
+            model_code = xml_model_name.strip().upper()[:80]
         detected_gender = detect_optical_gender(cleaned_name)
         detected_category = detect_optical_category(
             cleaned_name,
             seller_code=seller_code,
             profile_id=profile_id,
             has_uts=bool(uts_raw),
+            supplier_name=supplier.name,
         )
 
         items.append(
             ParsedInvoiceLine(
                 line_number=len(items) + 1,
-                raw_item_name=cleaned_name,
-                seller_item_code=seller_code,
+                raw_item_name=cleaned_name[:500],
+                seller_item_code=seller_code[:120] if seller_code else None,
                 detected_brand_hint=brand_hint,
-                parsed_model_code=model_code,
-                parsed_color_code=color_code,
-                parsed_ekartman=ekartman,
+                parsed_model_code=(model_code or f"LINE{len(items) + 1}")[:80],
+                parsed_color_code=color_code[:50] if color_code else None,
+                parsed_ekartman=ekartman[:32] if ekartman else None,
                 quantity=quantity,
                 unit_price_excl_vat=round_money(unit_price),
                 discount_rate=discount_rate,
@@ -493,9 +527,9 @@ def parse_ubl_tr_invoice(xml_content: bytes | str) -> ParsedUBLInvoice:
                 vat_amount=computed_vat,
                 net_cost_price=net_cost,
                 line_total=line_total,
-                custom_sku=custom_sku,
-                parsed_gender=detected_gender,
-                parsed_category=detected_category,
+                custom_sku=custom_sku[:64] if custom_sku else None,
+                parsed_gender=detected_gender[:20] if detected_gender else None,
+                parsed_category=(detected_category or "SUNGLASSES")[:30],
             )
         )
 
@@ -503,10 +537,10 @@ def parse_ubl_tr_invoice(xml_content: bytes | str) -> ParsedUBLInvoice:
         total_amount = round_money(sum((i.line_total for i in items), Decimal("0.00")))
 
     return ParsedUBLInvoice(
-        invoice_uuid=invoice_uuid,
-        invoice_number=invoice_number,
+        invoice_uuid=invoice_uuid[:64],
+        invoice_number=invoice_number[:64],
         invoice_date=invoice_date,
-        currency_code=currency_code,
+        currency_code=currency_code[:10],
         supplier=supplier,
         subtotal_amount=round_money(subtotal_amount),
         discount_total=round_money(discount_total),
@@ -613,7 +647,8 @@ class EDMSoapClient(EDMClientBase):
             raise RuntimeError(f"EDM sunucusuna bağlanılamadı: {exc}") from exc
 
         try:
-            root = etree.fromstring(resp.content)
+            xml_parser = etree.XMLParser(resolve_entities=False, no_network=True)
+            root = etree.fromstring(resp.content, parser=xml_parser)
         except etree.XMLSyntaxError as exc:
             raise RuntimeError(f"EDM yanıtı geçerli XML değil (HTTP {resp.status_code}).") from exc
 
@@ -652,18 +687,35 @@ class EDMSoapClient(EDMClientBase):
             pass
 
     @staticmethod
-    def _decode_invoice_content(b64_text: str) -> str:
+    def _decode_text_content(b64_text: str, preferred_exts: tuple[str, ...] = (".xml",)) -> str:
+        max_bytes = 10 * 1024 * 1024
         raw_bytes = base64.b64decode(b64_text.strip())
+        if len(raw_bytes) > max_bytes:
+            raise RuntimeError("EDM içerik boyutu 10 MB üst sınırını aşıyor.")
         if raw_bytes[:2] == b"PK":
             with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
-                xml_names = [n for n in zf.namelist() if n.lower().endswith(".xml")]
-                if not xml_names:
-                    raise RuntimeError("EDM ZIP içeriğinde .xml dosyası bulunamadı.")
-                raw_bytes = zf.read(xml_names[0])
+                names = zf.namelist()
+                chosen = next(
+                    (n for n in names if any(n.lower().endswith(ext) for ext in preferred_exts)),
+                    names[0] if names else None,
+                )
+                if not chosen:
+                    raise RuntimeError("EDM ZIP içeriği boş.")
+                info = zf.getinfo(chosen)
+                if info.file_size > max_bytes:
+                    raise RuntimeError("EDM ZIP içeriği 10 MB üst sınırını aşıyor.")
+                with zf.open(chosen) as fh:
+                    raw_bytes = fh.read(max_bytes + 1)
+                if len(raw_bytes) > max_bytes:
+                    raise RuntimeError("EDM ZIP içeriği 10 MB üst sınırını aşıyor.")
         try:
             return raw_bytes.decode("utf-8-sig")
         except UnicodeDecodeError:
             return raw_bytes.decode("iso-8859-9", errors="replace")
+
+    @staticmethod
+    def _decode_invoice_content(b64_text: str) -> str:
+        return EDMSoapClient._decode_text_content(b64_text, (".xml",))
 
     async def list_invoice_headers(
         self,
@@ -678,14 +730,13 @@ class EDMSoapClient(EDMClientBase):
         if end_date < start_date:
             raise RuntimeError("Bitiş tarihi başlangıç tarihinden önce olamaz.")
 
-        # EDM restricts HEADER_ONLY=Y date range to max 4 months (~110 days).
-        # Chunk larger ranges automatically into 90-day windows.
         windows: list[tuple[date, date]] = []
         cursor = start_date
         while cursor <= end_date:
             win_end = min(cursor + timedelta(days=90), end_date)
             windows.append((cursor, win_end))
             cursor = win_end + timedelta(days=1)
+        windows.reverse()
 
         seen_uuids: set[str] = set()
         results: list[EDMInvoiceHeader] = []
@@ -792,6 +843,54 @@ class EDMSoapClient(EDMClientBase):
                 await self._logout(client, session_id)
         return docs
 
+    async def fetch_invoice_html_by_uuid(
+        self,
+        invoice_uuid: str,
+        *,
+        direction: str = "IN",
+    ) -> str:
+        self._require_configured()
+        norm_dir = "OUT" if direction.upper() == "OUT" else "IN"
+        clean_uuid = invoice_uuid.strip()
+        if not clean_uuid:
+            raise RuntimeError("Fatura UUID boş olamaz.")
+
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            session_id = await self._login(client)
+            try:
+                for content_type, exts in (("HTML", (".html", ".htm")), ("XML", (".xml",))):
+                    try:
+                        body = (
+                            '<GetInvoiceRequest xmlns="http://tempuri.org/">'
+                            f"{self._build_request_header(session_id)}"
+                            '<INVOICE_SEARCH_KEY xmlns="">'
+                            f"<UUID>{xml_escape(clean_uuid)}</UUID>"
+                            "<READ_INCLUDED>true</READ_INCLUDED>"
+                            f"<DIRECTION>{norm_dir}</DIRECTION>"
+                            "</INVOICE_SEARCH_KEY>"
+                            '<HEADER_ONLY xmlns="">N</HEADER_ONLY>'
+                            f'<INVOICE_CONTENT_TYPE xmlns="">{content_type}</INVOICE_CONTENT_TYPE>'
+                            "</GetInvoiceRequest>"
+                        )
+                        root = await self._soap_post(client, "GetInvoiceRequest", body)
+                        content_nodes = root.xpath('//*[local-name()="CONTENT"]')
+                        if not content_nodes or not (content_nodes[0].text or "").strip():
+                            continue
+                        decoded = self._decode_text_content(content_nodes[0].text or "", exts)
+                        if content_type == "HTML" and (
+                            "<html" in decoded.lower() or "<table" in decoded.lower() or "<body" in decoded.lower()
+                        ):
+                            return _sanitize_invoice_html(decoded)
+                        if content_type == "XML":
+                            return render_ubl_tr_to_html(decoded)
+                    except Exception:
+                        if content_type == "XML":
+                            raise
+                        continue
+            finally:
+                await self._logout(client, session_id)
+        raise RuntimeError(f"Fatura HTML önizlemesi alınamadı (UUID: {clean_uuid}).")
+
     async def fetch_incoming_invoices(
         self,
         start_date: date,
@@ -803,6 +902,180 @@ class EDMSoapClient(EDMClientBase):
             return []
         docs = await self.fetch_invoices_xml_by_uuids([h.invoice_uuid for h in headers], direction="IN")
         return [xml_str for _, xml_str in docs]
+
+
+_INVOICE_CSP_META = (
+    '<meta http-equiv="Content-Security-Policy" '
+    'content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:;" />'
+)
+
+
+def _sanitize_invoice_html(raw_html: str) -> str:
+    cleaned = raw_html or ""
+    cleaned = re.sub(
+        r"<\s*(script|iframe|object|embed|applet|base|form)\b[^>]*>.*?<\s*/\s*\1\s*>",
+        "",
+        cleaned,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    cleaned = re.sub(
+        r"<\s*(script|iframe|object|embed|applet|base|form)\b[^>]*/?>",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"<\s*meta\b[^>]*http-equiv\s*=\s*[\"']?\s*refresh\b[^>]*>",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"\s+on[a-z0-9_-]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"(href|src|action|xlink:href)\s*=\s*([\"'])\s*(?:javascript|vbscript):.*?\2",
+        r"\1=\2#\2",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    if re.search(r"<\s*head\b[^>]*>", cleaned, flags=re.IGNORECASE):
+        cleaned = re.sub(
+            r"(<\s*head\b[^>]*>)",
+            rf"\1{_INVOICE_CSP_META}",
+            cleaned,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+    else:
+        cleaned = f"{_INVOICE_CSP_META}{cleaned}"
+    return cleaned
+
+
+def _render_fallback_invoice_html(raw_xml: str) -> str:
+    parsed = parse_ubl_tr_invoice(raw_xml)
+
+    def esc(val: object) -> str:
+        return xml_escape(str(val or ""))
+
+    rows_html = []
+    for line in parsed.items:
+        rows_html.append(
+            f"<tr>"
+            f"<td class='c'>{line.line_number}</td>"
+            f"<td><div class='b'>{esc(line.raw_item_name)}</div>"
+            f"<div class='s'>{esc(line.seller_item_code or '')}</div></td>"
+            f"<td class='r'>{line.quantity}</td>"
+            f"<td class='r'>{line.unit_price_excl_vat:,.2f}</td>"
+            f"<td class='r'>%{line.discount_rate:,.2f}</td>"
+            f"<td class='r'>%{line.vat_rate:,.0f}</td>"
+            f"<td class='r b'>{line.line_total:,.2f} {esc(parsed.currency_code)}</td>"
+            f"</tr>"
+        )
+    return f"""<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<title>e-Fatura · {esc(parsed.invoice_number)}</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; color: #171717; margin: 24px; background: #fff; font-size: 12.5px; }}
+  .hdr {{ display: flex; justify-content: space-between; border-bottom: 2px solid #171717; padding-bottom: 12px; margin-bottom: 16px; }}
+  .title {{ font-size: 18px; font-weight: 700; letter-spacing: 0.02em; }}
+  .meta {{ text-align: right; font-family: monospace; font-size: 11.5px; line-height: 1.6; }}
+  .box {{ border: 1px solid #d4d4d4; padding: 10px 12px; margin-bottom: 16px; background: #fafafa; }}
+  table {{ width: 100%; border-collapse: collapse; margin-top: 8px; }}
+  th, td {{ border: 1px solid #d4d4d4; padding: 7px 8px; vertical-align: top; }}
+  th {{ background: #f3f4f6; text-align: left; font-size: 11px; text-transform: uppercase; }}
+  .r {{ text-align: right; font-variant-numeric: tabular-nums; }}
+  .c {{ text-align: center; }}
+  .b {{ font-weight: 600; }}
+  .s {{ font-size: 11px; color: #666; font-family: monospace; margin-top: 2px; }}
+  .totals {{ margin-top: 16px; margin-left: auto; width: 320px; }}
+  .totals td {{ border: 1px solid #d4d4d4; padding: 6px 10px; }}
+  .grand {{ background: #171717; color: #fff; font-weight: 700; }}
+</style>
+</head>
+<body>
+  <div class="hdr">
+    <div>
+      <div class="title">e-FATURA</div>
+      <div style="margin-top:4px;font-weight:600;">{esc(parsed.supplier.name)}</div>
+      <div class="s">VKN: {esc(parsed.supplier.vkn)} {('· ' + esc(parsed.supplier.tax_office)) if parsed.supplier.tax_office else ''}</div>
+      {f'<div class="s">{esc(parsed.supplier.address)}</div>' if parsed.supplier.address else ''}
+    </div>
+    <div class="meta">
+      <div><strong>Fatura No:</strong> {esc(parsed.invoice_number)}</div>
+      <div><strong>Tarih:</strong> {esc(parsed.invoice_date)}</div>
+      <div><strong>ETTN:</strong> {esc(parsed.invoice_uuid)}</div>
+    </div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th class="c" style="width:36px;">#</th>
+        <th>Mal / Hizmet</th>
+        <th class="r" style="width:60px;">Miktar</th>
+        <th class="r" style="width:95px;">Birim Fiyat</th>
+        <th class="r" style="width:75px;">İskonto</th>
+        <th class="r" style="width:55px;">KDV</th>
+        <th class="r" style="width:115px;">Tutar</th>
+      </tr>
+    </thead>
+    <tbody>{"".join(rows_html)}</tbody>
+  </table>
+  <table class="totals">
+    <tr><td>Mal Hizmet Toplam</td><td class="r">{parsed.subtotal_amount:,.2f} {esc(parsed.currency_code)}</td></tr>
+    <tr><td>Toplam İskonto</td><td class="r">{parsed.discount_total:,.2f} {esc(parsed.currency_code)}</td></tr>
+    <tr><td>Hesaplanan KDV</td><td class="r">{parsed.tax_total:,.2f} {esc(parsed.currency_code)}</td></tr>
+    <tr class="grand"><td>Ödenecek Tutar</td><td class="r">{parsed.total_amount:,.2f} {esc(parsed.currency_code)}</td></tr>
+  </table>
+</body>
+</html>"""
+
+
+def render_ubl_tr_to_html(raw_xml: str) -> str:
+    if not raw_xml or not raw_xml.strip():
+        raise ValueError("Fatura XML içeriği bulunamadı.")
+
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, recover=True)
+    xml_doc = etree.fromstring(raw_xml.encode("utf-8"), parser=parser)
+
+    for node in xml_doc.xpath('//*[local-name()="EmbeddedDocumentBinaryObject"]'):
+        b64_val = (node.text or "").strip()
+        if not b64_val:
+            continue
+        fname = (node.get("filename") or "").lower()
+        mime = (node.get("mimeCode") or "").lower()
+        try:
+            decoded = base64.b64decode(b64_val)
+        except Exception:
+            continue
+        if len(decoded) > 512 * 1024:
+            continue
+        head = decoded[:600].lower()
+        is_xslt = (
+            fname.endswith(".xslt")
+            or fname.endswith(".xsl")
+            or "xsl" in mime
+            or b"xsl:stylesheet" in head
+            or b"xsl:transform" in head
+        )
+        if not is_xslt:
+            continue
+        try:
+            xslt_doc = etree.fromstring(decoded, parser=parser)
+            transform = etree.XSLT(xslt_doc, access_control=etree.XSLTAccessControl.DENY_ALL)
+            result = transform(xml_doc)
+            html_out = str(result)
+            if html_out and ("<html" in html_out.lower() or "<table" in html_out.lower()):
+                return _sanitize_invoice_html(html_out)
+        except Exception:
+            continue
+
+    return _sanitize_invoice_html(_render_fallback_invoice_html(raw_xml))
 
 SAMPLE_UBL_TR_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"

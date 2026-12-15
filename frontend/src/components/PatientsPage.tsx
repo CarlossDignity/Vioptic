@@ -1,5 +1,5 @@
 /* Created by Vioniqa */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Calendar, Eye, MapPin, Phone, Plus, ReceiptText, UserRound } from "lucide-react";
 
 import { api } from "../services/api";
@@ -45,7 +45,15 @@ const EMPTY_RX: PrescriptionData = {
   left_near: { sph: "", cyl: "", ax: "" },
 };
 
-export function PatientsPage({ skin = "apple", token }: { skin?: V3Skin; token: string }) {
+export function PatientsPage({
+  skin = "apple",
+  token,
+  canEdit = true,
+}: {
+  skin?: V3Skin;
+  token: string;
+  canEdit?: boolean;
+}) {
   const t = v3Vars(skin);
   const [patients, setPatients] = useState<Patient[]>([]);
   const [search, setSearch] = useState("");
@@ -59,26 +67,56 @@ export function PatientsPage({ skin = "apple", token }: { skin?: V3Skin; token: 
   const [phone, setPhone] = useState("");
   const [address, setAddress] = useState("");
   const [saving, setSaving] = useState(false);
+  const loadSeqRef = useRef(0);
 
-  const load = useCallback(async () => {
-    const list = await api.listPatients(token, search || undefined);
-    setPatients(list);
-    setSelectedId((prev) => {
-      if (prev && list.some((p) => p.id === prev)) return prev;
-      return list[0]?.id ?? null;
-    });
-  }, [token, search]);
+  const load = useCallback(
+    async (queryOverride?: string) => {
+      const seq = ++loadSeqRef.current;
+      const q = (queryOverride !== undefined ? queryOverride : search).trim() || undefined;
+      try {
+        const list = await api.listPatients(token, q);
+        if (seq !== loadSeqRef.current) return;
+        setPatients(list);
+        setSelectedId((prev) => {
+          if (prev && list.some((p) => p.id === prev)) return prev;
+          return list[0]?.id ?? null;
+        });
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return;
+        setMsg({
+          status: "danger",
+          text: err instanceof Error ? err.message : "Hasta listesi yüklenemedi.",
+        });
+      }
+    },
+    [token, search]
+  );
 
   useEffect(() => {
-    load();
-  }, [load]);
+    const delay = search.trim() ? 250 : 0;
+    const timer = window.setTimeout(() => {
+      void load(search);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [token, search, load]);
 
   useEffect(() => {
     if (!selectedId) {
       setDetail(null);
       return;
     }
-    api.getPatient(token, selectedId).then(setDetail).catch(() => setDetail(null));
+    let cancelled = false;
+    api
+      .getPatient(token, selectedId)
+      .then((d) => {
+        if (!cancelled) setDetail(d);
+      })
+      .catch(() => {
+        if (!cancelled) setDetail(null);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [token, selectedId]);
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -127,9 +165,11 @@ export function PatientsPage({ skin = "apple", token }: { skin?: V3Skin; token: 
             title="Hasta Takibi"
             badge={<V3Badge skin={skin} tone="primary" mono>{patients.length}</V3Badge>}
             action={
-              <V3Button skin={skin} variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
-                <Plus className="h-4 w-4" /> Yeni Hasta
-              </V3Button>
+              canEdit ? (
+                <V3Button skin={skin} variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+                  <Plus className="h-4 w-4" /> Yeni Hasta
+                </V3Button>
+              ) : undefined
             }
           />
           <div className={`border-b ${t.border} p-4`}>

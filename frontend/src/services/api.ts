@@ -41,6 +41,12 @@ export class ApiError extends Error {
   }
 }
 
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(fn: (() => void) | null) {
+  unauthorizedHandler = fn;
+}
+
 async function request<T>(
   url: string,
   options: RequestInit = {},
@@ -63,7 +69,10 @@ async function request<T>(
         detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
       }
     } catch {
-      // ignore json parse errors
+      detail = `HTTP ${res.status}`;
+    }
+    if (res.status === 401 && token && !url.includes("/auth/login")) {
+      unauthorizedHandler?.();
     }
     throw new ApiError(res.status, detail);
   }
@@ -147,11 +156,11 @@ export const api = {
     supplierId: number,
     payload: {
       name?: string;
-      tax_office?: string;
-      phone?: string;
-      email?: string;
-      address?: string;
-      notes?: string;
+      tax_office?: string | null;
+      phone?: string | null;
+      email?: string | null;
+      address?: string | null;
+      notes?: string | null;
       is_active?: boolean;
     }
   ) =>
@@ -217,9 +226,11 @@ export const api = {
     request<{ message: string }>(`${API_BASE}/lenses/${lensId}`, { method: "DELETE" }, token),
 
   // Products & Barcodes
-  listProducts: (token: string, search?: string) => {
-    const qs = search ? `?search=${encodeURIComponent(search)}` : "";
-    return request<Product[]>(`${API_BASE}/products${qs}`, {}, token);
+  listProducts: (token: string, search?: string, limit = 500) => {
+    const params = new URLSearchParams();
+    params.set("limit", String(limit));
+    if (search) params.set("search", search);
+    return request<Product[]>(`${API_BASE}/products?${params.toString()}`, {}, token);
   },
   getProductByBarcode: (token: string, barcode: string) =>
     request<Product>(`${API_BASE}/products/by-barcode/${encodeURIComponent(barcode)}`, {}, token),
@@ -258,6 +269,8 @@ export const api = {
       invoices: number;
       brands: number;
       suppliers: number;
+      lenses?: number;
+      marketplace_logs?: number;
       audit_logs: number;
     }>(`${API_BASE}/admin-data/counts`, {}, token),
   clearAdminData: (token: string, target: string) =>
@@ -282,6 +295,21 @@ export const api = {
     request<PurchaseInvoice[]>(
       `${API_BASE}/invoices/edm/import-uuids`,
       { method: "POST", body: JSON.stringify(payload) },
+      token
+    ),
+  previewEdmInvoiceHtml: (
+    token: string,
+    payload: { invoice_uuid: string; direction?: "IN" | "OUT" }
+  ) =>
+    request<{ invoice_number?: string | null; invoice_uuid?: string | null; html: string }>(
+      `${API_BASE}/invoices/edm/preview-html`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token
+    ),
+  getInvoiceHtml: (token: string, invoiceId: number) =>
+    request<{ invoice_number?: string | null; invoice_uuid?: string | null; html: string }>(
+      `${API_BASE}/invoices/${invoiceId}/html`,
+      {},
       token
     ),
   uploadInvoiceXml: (token: string, file: File) => {
@@ -400,7 +428,13 @@ export const api = {
       prescription_notes?: string;
       cash_amount: number;
       card_amount: number;
-      items: Array<{ product_id: number; quantity: number; unit_sale_price?: number; lens_info?: string }>;
+      items: Array<{
+        product_id: number;
+        quantity: number;
+        unit_sale_price?: number;
+        lens_info?: string;
+        lens_price?: number;
+      }>;
     }
   ) =>
     request<SalesForm>(`${API_BASE}/sales`, { method: "POST", body: JSON.stringify(payload) }, token),

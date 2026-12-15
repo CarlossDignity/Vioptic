@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, ApiError } from "../services/api";
+import { getIstanbulTodayIso } from "../utils/date";
 import type {
   DailyBrandLedger,
   DashboardSummary,
@@ -106,7 +107,7 @@ export function FioriExecutiveSummaryPage({
   isAdmin: boolean;
 }) {
   const now = useMemo(() => new Date(), []);
-  const todayIso = useMemo(() => now.toISOString().slice(0, 10), [now]);
+  const todayIso = useMemo(() => getIstanbulTodayIso(), []);
 
   const [selectedYear, setSelectedYear] = useState(() => now.getFullYear());
   const [selectedMonth, setSelectedMonth] = useState(() => now.getMonth() + 1);
@@ -514,7 +515,7 @@ export function FioriBranchLedgerPage({
   branchId: 1 | 2;
 }) {
   const now = useMemo(() => new Date(), []);
-  const todayIso = useMemo(() => now.toISOString().slice(0, 10), [now]);
+  const todayIso = useMemo(() => getIstanbulTodayIso(), []);
 
   const isAtakum = branchId === 1;
   const branchName = isAtakum ? "Atakum Şube" : "Meydan Şube";

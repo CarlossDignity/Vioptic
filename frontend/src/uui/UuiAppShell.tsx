@@ -6,7 +6,9 @@ import {
   Building2,
   ChevronDown,
   ChevronUp,
+  Database,
   FileCode2,
+  Globe,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -25,11 +27,14 @@ import {
 
 import { BrandLogo } from "../components/AppleUI";
 import { BranchLedgerDashboard } from "../components/BranchLedgerDashboard";
+import { DataManagementPage } from "../components/DataManagementPage";
 import { ExecutiveSummaryPage } from "../components/ExecutiveSummaryPage";
+import { MarketplacesPage } from "../components/MarketplacesPage";
 import { OpticalPosForm } from "../components/OpticalPosForm";
 import { PatientsPage } from "../components/PatientsPage";
 import { ThemesPage } from "../components/ThemesPage";
 import type { AuditLogItem, Branch, User, UserRole } from "../types/erp";
+import { canAction, canViewTab } from "../utils/permissions";
 import {
   UuiAlert,
   UuiBadge,
@@ -209,6 +214,7 @@ export function UuiAppShell(props: UuiAppShellProps) {
     adminOnly?: boolean;
   }> = [
     { id: "pos", label: "Hızlı Satış", icon: ShoppingBag },
+    { id: "daily_ledger", label: "Günlük Kasa Defteri", icon: BookOpenCheck },
     { id: "patients", label: "Hasta Takibi", icon: UserRound },
     { id: "invoices", label: "Faturalar", icon: FileCode2 },
     { id: "products", label: "Stok & Barkod", icon: Barcode },
@@ -216,7 +222,11 @@ export function UuiAppShell(props: UuiAppShellProps) {
     { id: "audit", label: "Denetim Kayıtları", icon: ShieldCheck, adminOnly: true },
     { id: "users", label: "Personel Yönetimi", icon: Users, adminOnly: true },
     ...(isAdmin
-      ? [{ id: "themes" as UuiActiveTab, label: "Temalar", icon: Palette, adminOnly: true }]
+      ? [
+          { id: "marketplaces" as UuiActiveTab, label: "Pazaryerleri", icon: Globe, adminOnly: true },
+          { id: "themes" as UuiActiveTab, label: "Temalar", icon: Palette, adminOnly: true },
+          { id: "data_admin" as UuiActiveTab, label: "Veriler", icon: Database, adminOnly: true },
+        ]
       : []),
   ];
 
@@ -482,16 +492,44 @@ export function UuiAppShell(props: UuiAppShellProps) {
         <main className="flex-1 overflow-y-auto px-5 py-6 lg:px-8 lg:py-8">
           <div className="mx-auto max-w-[1220px] space-y-6">
             {activeTab === "executive_summary" && (
-              <ExecutiveSummaryPage skin="uui" token={token} isAdmin={isAdmin} />
+              <ExecutiveSummaryPage skin="uui" token={token} isAdmin={canViewTab(user, "executive_summary")} />
             )}
             {activeTab === "dashboard_atakum" && (
-              <BranchLedgerDashboard skin="uui" token={token} isAdmin={isAdmin} branchId={1} />
+              <BranchLedgerDashboard skin="uui" token={token} isAdmin={canViewTab(user, "dashboard_atakum")} branchId={1} />
             )}
             {activeTab === "dashboard_meydan" && (
-              <BranchLedgerDashboard skin="uui" token={token} isAdmin={isAdmin} branchId={2} />
+              <BranchLedgerDashboard skin="uui" token={token} isAdmin={canViewTab(user, "dashboard_meydan")} branchId={2} />
             )}
-            {activeTab === "pos" && <OpticalPosForm key={`pos-${user.branch_id}`} skin="uui" token={token} />}
-            {activeTab === "patients" && <PatientsPage key={`pt-${user.branch_id}`} skin="uui" token={token} />}
+            {activeTab === "pos" && (
+              <OpticalPosForm
+                key={`pos-${user.branch_id}`}
+                skin="uui"
+                token={token}
+                mode="form"
+                canCreate={canAction(user, "pos", "create")}
+                canEdit={canAction(user, "pos", "edit")}
+                canCancel={canAction(user, "pos", "cancel")}
+              />
+            )}
+            {activeTab === "daily_ledger" && (
+              <OpticalPosForm
+                key={`dl-${user.branch_id}`}
+                skin="uui"
+                token={token}
+                mode="history"
+                canCreate={canAction(user, "pos", "create")}
+                canEdit={canAction(user, "pos", "edit")}
+                canCancel={canAction(user, "pos", "cancel")}
+              />
+            )}
+            {activeTab === "patients" && (
+              <PatientsPage
+                key={`pt-${user.branch_id}`}
+                skin="uui"
+                token={token}
+                canEdit={canAction(user, "patients", "edit")}
+              />
+            )}
             {activeTab === "invoices" && <UuiInvoicesPage key={`inv-${user.branch_id}`} token={token} />}
             {activeTab === "products" && <UuiProductsPage key={`prd-${user.branch_id}`} token={token} />}
             {activeTab === "suppliers_brands" && (
@@ -504,6 +542,10 @@ export function UuiAppShell(props: UuiAppShellProps) {
                 dark={dark}
                 setTheme={setTheme}
               />
+            )}
+            {activeTab === "data_admin" && isAdmin && <DataManagementPage token={token} />}
+            {activeTab === "marketplaces" && isAdmin && (
+              <MarketplacesPage token={token} branches={branches} />
             )}
 
             {/* Audit Logs */}

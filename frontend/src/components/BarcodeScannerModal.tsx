@@ -85,9 +85,21 @@ export function BarcodeScannerModal({
           }
         );
 
-        if (!cancelled) {
-          setStatus("scanning");
+        if (cancelled) {
+          try {
+            if (scanner.isScanning) await scanner.stop();
+          } catch {
+            scannerRef.current = null;
+          }
+          try {
+            scanner.clear();
+          } catch {
+            scannerRef.current = null;
+          }
+          scannerRef.current = null;
+          return;
         }
+        setStatus("scanning");
       } catch (err) {
         if (cancelled) return;
         setStatus("error");
@@ -125,17 +137,26 @@ export function BarcodeScannerModal({
 
   const handlePhotoScan = async (file: File) => {
     setErrorMsg(null);
+    let tempScanner: Html5Qrcode | null = null;
     try {
       await stopScanner();
-      const tempScanner = new Html5Qrcode(containerId, {
+      tempScanner = new Html5Qrcode(containerId, {
         formatsToSupport: SUPPORTED_FORMATS,
         verbose: false,
       });
       const decoded = await tempScanner.scanFile(file, false);
-      tempScanner.clear();
       onDetected(decoded.trim());
     } catch {
+      setStatus("error");
       setErrorMsg("Fotoğrafta geçerli bir barkod okunamadı. Daha net ve yakın bir açıdan deneyin.");
+    } finally {
+      if (tempScanner) {
+        try {
+          tempScanner.clear();
+        } catch {
+          tempScanner = null;
+        }
+      }
     }
   };
 

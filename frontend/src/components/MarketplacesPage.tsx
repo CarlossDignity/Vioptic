@@ -106,17 +106,42 @@ export function MarketplacesPage({
   const [copiedWebhook, setCopiedWebhook] = useState(false);
 
   const loadAll = useCallback(async () => {
-    const [cfgs, logRows] = await Promise.all([
-      api.listMarketplaces(token),
-      api.listMarketplaceLogs(token),
-    ]);
-    setConfigs(cfgs);
-    setLogs(logRows);
-    const nextDrafts = { ...drafts };
-    for (const c of cfgs) {
-      nextDrafts[c.platform] = toDraft(c);
+    try {
+      const [cfgs, logRows] = await Promise.all([
+        api.listMarketplaces(token),
+        api.listMarketplaceLogs(token),
+      ]);
+      setConfigs(cfgs);
+      setLogs(logRows);
+      setDrafts((prev) => {
+        const nextDrafts = { ...prev };
+        for (const c of cfgs) {
+          nextDrafts[c.platform] = toDraft(c);
+        }
+        return nextDrafts;
+      });
+    } catch (err) {
+      setNotice({
+        type: "danger",
+        text: err instanceof Error ? err.message : "Pazaryeri ayarları yüklenemedi.",
+      });
     }
-    setDrafts(nextDrafts);
+  }, [token]);
+
+  const refreshStatusAndLogs = useCallback(async () => {
+    try {
+      const [cfgs, logRows] = await Promise.all([
+        api.listMarketplaces(token),
+        api.listMarketplaceLogs(token),
+      ]);
+      setConfigs(cfgs);
+      setLogs(logRows);
+    } catch (err) {
+      setNotice({
+        type: "danger",
+        text: err instanceof Error ? err.message : "Pazaryeri durumu yenilenemedi.",
+      });
+    }
   }, [token]);
 
   useEffect(() => {
@@ -175,7 +200,7 @@ export function MarketplacesPage({
     try {
       const res = await api.testMarketplace(token, platform);
       setNotice({ type: res.ok ? "success" : "danger", text: res.message });
-      await loadAll();
+      await refreshStatusAndLogs();
     } catch (err) {
       setNotice({
         type: "danger",
@@ -200,7 +225,7 @@ export function MarketplacesPage({
         type: res.status === "ERROR" ? "danger" : "success",
         text: res.message,
       });
-      await loadAll();
+      await refreshStatusAndLogs();
     } catch (err) {
       setNotice({
         type: "danger",
@@ -361,7 +386,7 @@ export function MarketplacesPage({
                       </label>
                       <input
                         type="number"
-                        step="0.5"
+                        step="0.01"
                         min="0"
                         max="300"
                         value={d.price_markup_percent}

@@ -90,6 +90,7 @@ class User(TimestampMixin, Base):
         index=True,
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    token_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
     last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     branch: Mapped["Branch"] = relationship(back_populates="users")
@@ -250,7 +251,7 @@ class Product(TimestampMixin, Base):
         default=BarcodeType.EAN13,
         nullable=False,
     )
-    custom_sku: Mapped[Optional[str]] = mapped_column(String(64), unique=True, index=True, nullable=True)
+    custom_sku: Mapped[Optional[str]] = mapped_column(String(64), index=True, nullable=True)
 
     branch_id: Mapped[int] = mapped_column(
         ForeignKey("branches.id", ondelete="RESTRICT"),
@@ -344,6 +345,7 @@ class Product(TimestampMixin, Base):
         CheckConstraint("net_cost_price >= 0", name="ck_products_net_cost_non_negative"),
         CheckConstraint("sale_price >= 0", name="ck_products_sale_price_non_negative"),
         CheckConstraint("stock_quantity >= 0", name="ck_products_stock_non_negative"),
+        UniqueConstraint("branch_id", "custom_sku", name="uq_products_branch_custom_sku"),
         Index("ix_products_brand_model_color", "brand_id", "model_code", "color_code"),
     )
 
@@ -556,6 +558,7 @@ class SalesForm(TimestampMixin, Base):
     items: Mapped[list["SalesFormItem"]] = relationship(
         back_populates="sales_form",
         cascade="all, delete-orphan",
+        order_by="SalesFormItem.id",
     )
 
     __table_args__ = (
@@ -593,6 +596,12 @@ class SalesFormItem(Base):
     product_name_snapshot: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     barcode_snapshot: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     lens_info: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    lens_price: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2),
+        default=Decimal("0.00"),
+        server_default="0.00",
+        nullable=False,
+    )
 
     quantity: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     unit_sale_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
@@ -611,6 +620,7 @@ class SalesFormItem(Base):
     __table_args__ = (
         CheckConstraint("quantity > 0", name="ck_sales_form_items_qty_positive"),
         CheckConstraint("unit_sale_price >= 0", name="ck_sales_form_items_price_non_negative"),
+        CheckConstraint("lens_price >= 0", name="ck_sales_form_items_lens_price_non_negative"),
     )
 
 
@@ -689,4 +699,21 @@ class LensOption(Base):
         DateTime(timezone=True),
         server_default=func.now(),
         nullable=False,
+    )
+
+
+class MarketplaceProcessedOrder(Base):
+    __tablename__ = "marketplace_processed_orders"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    platform: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    external_order_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        UniqueConstraint("platform", "external_order_id", name="uq_marketplace_processed_order"),
     )

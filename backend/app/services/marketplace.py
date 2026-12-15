@@ -5,8 +5,12 @@ from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import hmac
+import ipaddress
 import base64
+import re
+import socket
 from typing import Any, Iterable, Optional
+from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy import select
@@ -17,6 +21,55 @@ from app.models.enums import MarketplaceSyncStatus, ProductCategory
 from app.models.models import MarketplaceIntegration, MarketplaceSyncLog, Product
 
 SUPPORTED_PLATFORMS = ("WOOCOMMERCE", "TRENDYOL")
+_SELLER_ID_RE = re.compile(r"^\d{1,20}$")
+
+
+def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return bool(
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def validate_safe_external_url(raw_url: str, *, require_https: bool = True) -> str:
+    cleaned = (raw_url or "").strip().rstrip("/")
+    parsed = urlparse(cleaned)
+    allowed_schemes = ("https",) if require_https else ("https", "http")
+    if parsed.scheme.lower() not in allowed_schemes:
+        raise ValueError("Mağaza URL'si yalnızca güvenli HTTPS (https://) protokolü kullanmalıdır.")
+    if not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("Geçersiz mağaza URL formatı.")
+    host = parsed.hostname.strip().lower().rstrip(".")
+    if host in {"localhost", "ip6-localhost"} or host.endswith((".local", ".internal", ".localhost")):
+        raise ValueError("Yerel veya iç ağ adreslerine bağlantı izni yoktur.")
+    try:
+        ip_literal = ipaddress.ip_address(host)
+        if _is_forbidden_ip(ip_literal):
+            raise ValueError("Özel veya yerel IP adreslerine bağlantı izni yoktur.")
+    except ValueError as exc:
+        if "bağlantı izni" in str(exc):
+            raise
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+            for info in infos:
+                addr_str = info[4][0]
+                resolved_ip = ipaddress.ip_address(addr_str)
+                if _is_forbidden_ip(resolved_ip):
+                    raise ValueError("Alan adı iç ağ / yerel IP adresine çözümleniyor; güvenlik nedeniyle engellendi.")
+        except socket.gaierror:
+            pass
+    return cleaned
+
+
+def validate_trendyol_seller_id(raw_seller_id: str) -> str:
+    cleaned = (raw_seller_id or "").strip()
+    if not _SELLER_ID_RE.match(cleaned):
+        raise ValueError("Trendyol Satıcı ID (Seller ID) yalnızca rakamlardan oluşmalıdır.")
+    return cleaned
 
 CATEGORY_LABELS_TR = {
     ProductCategory.SUNGLASSES: "Güneş Gözlüğü",
@@ -87,25 +140,34 @@ async def _load_aggregated_catalog(
     cfg: MarketplaceIntegration,
     product_ids: Optional[Iterable[int]] = None,
 ) -> list[dict[str, Any]]:
+    allowed_branches = [int(b) for b in (cfg.sync_branch_ids or []) if b]
+    target_skus: set[str] | None = None
+    if product_ids:
+        id_list = [int(pid) for pid in product_ids if pid]
+        if id_list:
+            seed_rows = (
+                await db.execute(select(Product).where(Product.id.in_(id_list)))
+            ).scalars().all()
+            target_skus = {_product_sku(p) for p in seed_rows}
+            if not target_skus:
+                return []
+
     stmt = (
         select(Product)
         .options(selectinload(Product.brand))
         .where(Product.is_active.is_(True))
         .order_by(Product.id.asc())
     )
-    allowed_branches = [int(b) for b in (cfg.sync_branch_ids or []) if b]
     if allowed_branches:
         stmt = stmt.where(Product.branch_id.in_(allowed_branches))
-    if product_ids:
-        id_list = [int(pid) for pid in product_ids]
-        if id_list:
-            stmt = stmt.where(Product.id.in_(id_list))
 
     rows = (await db.execute(stmt)).scalars().all()
 
     grouped: dict[str, dict[str, Any]] = {}
     for prod in rows:
         sku = _product_sku(prod)
+        if target_skus is not None and sku not in target_skus:
+            continue
         if sku not in grouped:
             brand_name = prod.brand.name if prod.brand else ""
             title = (prod.name or f"{brand_name} {prod.model_code}").strip()
@@ -196,9 +258,9 @@ async def test_marketplace_connection(
         return False, msg, {}
 
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
             if cfg.platform == "WOOCOMMERCE":
-                base_url = (cfg.store_url or "").rstrip("/")
+                base_url = validate_safe_external_url(cfg.store_url or "", require_https=True)
                 resp = await client.get(
                     f"{base_url}/wp-json/wc/v3/system_status",
                     auth=(cfg.api_key or "", cfg.api_secret or ""),
@@ -222,7 +284,7 @@ async def test_marketplace_connection(
                     return True, msg, {"wc_version": env.get("version")}
                 msg = f"WooCommerce HTTP {resp.status_code}: {resp.text[:180]}"
             else:
-                seller_id = (cfg.seller_id or "").strip()
+                seller_id = validate_trendyol_seller_id(cfg.seller_id or "")
                 resp = await client.get(
                     f"https://api.trendyol.com/sapigw/suppliers/{seller_id}/products?size=1",
                     auth=(cfg.api_key or "", cfg.api_secret or ""),
@@ -361,9 +423,9 @@ async def sync_marketplace_catalog(
     error_messages: list[str] = []
 
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
             if cfg.platform == "WOOCOMMERCE":
-                base_url = (cfg.store_url or "").rstrip("/")
+                base_url = validate_safe_external_url(cfg.store_url or "", require_https=True)
                 auth = (cfg.api_key or "", cfg.api_secret or "")
 
                 create_batch: list[dict[str, Any]] = []
@@ -419,7 +481,7 @@ async def sync_marketplace_catalog(
                         failed += chunk_len
                         error_messages.append(f"HTTP {resp.status_code}: {resp.text[:160]}")
             else:
-                seller_id = (cfg.seller_id or "").strip()
+                seller_id = validate_trendyol_seller_id(cfg.seller_id or "")
                 auth = (cfg.api_key or "", cfg.api_secret or "")
                 headers = {"User-Agent": f"{seller_id} - SelfIntegration"}
                 ty_items = [_build_trendyol_inventory_item(item) for item in items]

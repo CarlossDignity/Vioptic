@@ -1,6 +1,6 @@
 # Created by Vioniqa
 from functools import lru_cache
-from typing import List
+from typing import List, Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     APP_NAME: str = "Renk Optik ERP API"
     APP_VERSION: str = "0.1.0"
     STORE_NAME: str = "Renk Optik"
-    ENVIRONMENT: str = "development"
+    ENVIRONMENT: Literal["development", "staging", "production"] = "development"
     DEBUG: bool = True
 
     DATABASE_URL: str = "sqlite+aiosqlite:///./renk_optik.db"
@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     EDM_USERNAME: str = ""
     EDM_PASSWORD: str = ""
 
+    SEED_ADMIN_PASSWORD: str = ""
+    SEED_STAFF_PASSWORD: str = ""
+    SEED_MELEK_PASSWORD: str = ""
+
     @property
     def cors_origins_list(self) -> List[str]:
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
@@ -46,17 +50,25 @@ class Settings(BaseSettings):
         return self.DATABASE_URL.startswith("sqlite")
 
     @property
+    def is_development(self) -> bool:
+        return self.ENVIRONMENT == "development"
+
+    @property
     def is_production(self) -> bool:
-        return self.ENVIRONMENT.strip().lower() == "production"
+        return self.ENVIRONMENT == "production"
 
     def validate_production_security(self) -> None:
-        if not self.is_production:
+        if self.is_development:
             return
         key = (self.SECRET_KEY or "").strip()
         if len(key) < 32 or key in _KNOWN_WEAK_SECRETS:
             raise RuntimeError(
-                "GÜVENLİK HATASI: Canlı ortamda (ENVIRONMENT=production) güçlü ve en az "
+                "GÜVENLİK HATASI: Canlı/staging ortamda güçlü ve en az "
                 "32 karakterlik benzersiz bir SECRET_KEY tanımlanmalıdır."
+            )
+        if any(origin == "*" for origin in self.cors_origins_list):
+            raise RuntimeError(
+                "GÜVENLİK HATASI: Canlı/staging ortamda CORS_ORIGINS için '*' kullanılamaz."
             )
 
 @lru_cache

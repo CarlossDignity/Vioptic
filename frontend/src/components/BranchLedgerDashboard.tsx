@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 
 import { api, ApiError } from "../services/api";
+import { getIstanbulTodayIso, shiftIsoDate as shiftDateUtil } from "../utils/date";
 import type {
   DailyBrandLedger,
   DashboardSummary,
@@ -60,9 +61,7 @@ function fmtTL(val: string | number) {
 }
 
 function shiftDate(iso: string, deltaDays: number) {
-  const [y, m, d] = iso.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
-  return dt.toISOString().slice(0, 10);
+  return shiftDateUtil(iso, deltaDays);
 }
 
 function formatDayShort(iso: string) {
@@ -91,18 +90,26 @@ function formatTimeOnly(iso: string) {
 }
 
 function parseSaleLens(sale: SalesForm): { name: string; price: number } {
-  const rawItems = sale.items.map((it) => it.lens_info).filter((v): v is string => Boolean(v));
-  if (rawItems.length === 0) return { name: "", price: 0 };
   const names: string[] = [];
   let totalPrice = 0;
-  for (const raw of rawItems) {
+  for (const it of sale.items) {
+    const raw = (it.lens_info || "").trim();
+    const structuredPrice = Number(it.lens_price || 0);
+    if (structuredPrice > 0) {
+      totalPrice += structuredPrice;
+      const m = raw.match(/^(.*?)\s*\(₺\s*[\d.,]+\)\s*$/);
+      if (m && m[1].trim()) names.push(m[1].trim());
+      else if (raw) names.push(raw);
+      continue;
+    }
+    if (!raw) continue;
     const m = raw.match(/^(.*?)\s*\(₺\s*([\d.,]+)\)\s*$/);
     if (m) {
       if (m[1].trim()) names.push(m[1].trim());
       const parsed = Number(m[2].replace(/\./g, "").replace(",", "."));
       if (Number.isFinite(parsed) && parsed > 0) totalPrice += parsed;
-    } else if (raw.trim()) {
-      names.push(raw.trim());
+    } else {
+      names.push(raw);
     }
   }
   return { name: names.join(", "), price: Number(totalPrice.toFixed(2)) };
@@ -133,7 +140,7 @@ export function BranchLedgerDashboard({
   branchId: 1 | 2;
 }) {
   const t = v3Vars(skin);
-  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayIso = useMemo(() => getIstanbulTodayIso(), []);
   const now = useMemo(() => new Date(), []);
 
   const isAtakum = branchId === 1;

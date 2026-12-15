@@ -32,8 +32,8 @@ def upgrade() -> None:
         sa.Column("last_name", sa.String(length=80), nullable=False),
         sa.Column("phone", sa.String(length=30), nullable=True),
         sa.Column("address", sa.String(length=255), nullable=True),
-        sa.Column("has_glasses_rx", sa.Boolean(), server_default=sa.text("0"), nullable=False),
-        sa.Column("has_lens_rx", sa.Boolean(), server_default=sa.text("0"), nullable=False),
+        sa.Column("has_glasses_rx", sa.Boolean(), server_default=sa.false(), nullable=False),
+        sa.Column("has_lens_rx", sa.Boolean(), server_default=sa.false(), nullable=False),
         sa.Column("prescription_data", sa.JSON(), nullable=True),
         sa.Column("notes", sa.Text(), nullable=True),
         sa.Column(

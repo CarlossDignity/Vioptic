@@ -3,10 +3,18 @@ import json
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
+from sqlalchemy.exc import IntegrityError
 
+from app.core.audit import model_to_dict, record_audit_log
 from app.core.deps import AdminUser, DBSession
-from app.models.models import MarketplaceIntegration, MarketplaceSyncLog, Product
+from app.models.enums import AuditAction
+from app.models.models import (
+    MarketplaceIntegration,
+    MarketplaceProcessedOrder,
+    MarketplaceSyncLog,
+    Product,
+)
 from app.schemas.marketplace import (
     MarketplaceConfigRead,
     MarketplaceConfigUpdate,
@@ -22,6 +30,8 @@ from app.services.marketplace import (
     sync_marketplace_catalog,
     test_marketplace_connection,
     trigger_auto_marketplace_sync,
+    validate_safe_external_url,
+    validate_trendyol_seller_id,
     verify_woocommerce_webhook_signature,
 )
 
@@ -70,10 +80,11 @@ async def list_marketplaces(
 async def update_marketplace(
     platform: MarketplacePlatform,
     payload: MarketplaceConfigUpdate,
-    _admin: AdminUser,
+    admin: AdminUser,
     db: DBSession,
 ) -> MarketplaceConfigRead:
     cfg = await _get_platform_row(db, platform)
+    old_snap = model_to_dict(cfg)
 
     if payload.is_enabled is not None:
         cfg.is_enabled = payload.is_enabled
@@ -82,9 +93,29 @@ async def update_marketplace(
     if payload.auto_create_as_draft is not None:
         cfg.auto_create_as_draft = payload.auto_create_as_draft
     if payload.store_url is not None:
-        cfg.store_url = payload.store_url.strip().rstrip("/") or None
+        cleaned_url = payload.store_url.strip().rstrip("/")
+        if cleaned_url:
+            try:
+                cfg.store_url = validate_safe_external_url(cleaned_url, require_https=True)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=str(exc),
+                ) from exc
+        else:
+            cfg.store_url = None
     if payload.seller_id is not None:
-        cfg.seller_id = payload.seller_id.strip() or None
+        cleaned_seller = payload.seller_id.strip()
+        if cleaned_seller:
+            try:
+                cfg.seller_id = validate_trendyol_seller_id(cleaned_seller)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=str(exc),
+                ) from exc
+        else:
+            cfg.seller_id = None
     if payload.api_key is not None and payload.api_key.strip() != "":
         cfg.api_key = payload.api_key.strip()
     if payload.api_secret is not None and payload.api_secret.strip() != "":
@@ -96,6 +127,16 @@ async def update_marketplace(
     if payload.sync_branch_ids is not None:
         cfg.sync_branch_ids = [int(b) for b in payload.sync_branch_ids]
 
+    await record_audit_log(
+        db,
+        action=AuditAction.MARKETPLACE_UPDATE,
+        entity_type="MarketplaceIntegration",
+        entity_id=platform,
+        user=admin,
+        old_values=old_snap,
+        new_values=model_to_dict(cfg),
+        description=f"{platform} pazaryeri entegrasyon ayarları güncellendi.",
+    )
     await db.commit()
     await db.refresh(cfg)
     return _to_read(cfg)
@@ -160,6 +201,12 @@ async def woocommerce_order_webhook(
     raw_body = await request.body()
     cfg = await _get_platform_row(db, "WOOCOMMERCE")
 
+    if not cfg.is_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="WooCommerce entegrasyonu aktif değil.",
+        )
+
     if not (cfg.webhook_secret or "").strip():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -178,6 +225,9 @@ async def woocommerce_order_webhook(
     except Exception:
         return {"status": "ignored", "reason": "non-json ping"}
 
+    if not isinstance(payload, dict):
+        return {"status": "ignored", "reason": "invalid-json-root"}
+
     line_items = payload.get("line_items")
     if not isinstance(line_items, list):
         return {"status": "ok", "message": "WooCommerce webhook ping doğrulandı."}
@@ -186,33 +236,79 @@ async def woocommerce_order_webhook(
     if order_status not in {"processing", "completed"}:
         return {"status": "ignored", "order_status": order_status}
 
+    raw_order_id = payload.get("id")
+    if raw_order_id is not None and str(raw_order_id).strip():
+        ext_id = str(raw_order_id).strip()[:128]
+        existing_order = (
+            await db.execute(
+                select(MarketplaceProcessedOrder.id).where(
+                    MarketplaceProcessedOrder.platform == "WOOCOMMERCE",
+                    MarketplaceProcessedOrder.external_order_id == ext_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing_order is not None:
+            return {"status": "duplicate", "order_id": ext_id}
+        try:
+            db.add(
+                MarketplaceProcessedOrder(
+                    platform="WOOCOMMERCE",
+                    external_order_id=ext_id,
+                )
+            )
+            await db.flush()
+        except IntegrityError:
+            await db.rollback()
+            return {"status": "duplicate", "order_id": ext_id}
+
+    allowed_branches = [int(b) for b in (cfg.sync_branch_ids or []) if b]
     deducted_ids: list[int] = []
     processed = 0
     succeeded = 0
     for item in line_items:
+        if not isinstance(item, dict):
+            continue
         sku = str(item.get("sku") or "").strip()
-        qty = max(1, int(item.get("quantity") or 1))
+        try:
+            remaining_qty = max(1, int(item.get("quantity") or 1))
+        except (TypeError, ValueError):
+            remaining_qty = 1
         if not sku:
             continue
         processed += 1
-        prod = (
-            await db.execute(
-                select(Product)
-                .where(
-                    Product.is_active.is_(True),
-                    or_(
-                        Product.custom_sku == sku,
-                        Product.barcode == sku,
-                        Product.model_code == sku,
-                    ),
-                )
-                .order_by(Product.stock_quantity.desc())
-                .limit(1)
+        prod_stmt = (
+            select(Product)
+            .where(
+                Product.is_active.is_(True),
+                Product.stock_quantity > 0,
+                or_(
+                    Product.custom_sku == sku,
+                    Product.barcode == sku,
+                    Product.model_code == sku,
+                ),
             )
-        ).scalar_one_or_none()
-        if prod and prod.stock_quantity > 0:
-            prod.stock_quantity = max(0, prod.stock_quantity - qty)
-            deducted_ids.append(prod.id)
+            .order_by(Product.stock_quantity.desc(), Product.id.asc())
+        )
+        if allowed_branches:
+            prod_stmt = prod_stmt.where(Product.branch_id.in_(allowed_branches))
+        candidates = (await db.execute(prod_stmt)).scalars().all()
+        deducted_for_item = 0
+        for prod in candidates:
+            if remaining_qty <= 0:
+                break
+            take = min(remaining_qty, int(prod.stock_quantity or 0))
+            if take <= 0:
+                continue
+            upd = await db.execute(
+                update(Product)
+                .where(Product.id == prod.id, Product.stock_quantity >= take)
+                .values(stock_quantity=Product.stock_quantity - take)
+            )
+            if (upd.rowcount or 0) == 1:
+                remaining_qty -= take
+                deducted_for_item += take
+                deducted_ids.append(prod.id)
+        if deducted_for_item > 0:
             succeeded += 1
 
     db.add(

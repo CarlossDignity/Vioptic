@@ -5,7 +5,9 @@ import {
   CloudDownload,
   Eye,
   FileCode2,
+  FileText,
   Plus,
+  Printer,
   RefreshCw,
   RotateCcw,
   Trash2,
@@ -35,6 +37,7 @@ import type {
   PurchaseInvoiceItem,
   RoundingRule,
 } from "../types/erp";
+import { getIstanbulTodayIso, shiftIsoDate } from "../utils/date";
 
 const BRAND_GUESS_MAP: Array<[string, string, string]> = [
   ["RBR", "Ray-Ban", "RB"],
@@ -93,13 +96,30 @@ function fmtTL(val: string | number) {
 const CELL_INPUT =
   "rounded-[8px] border border-[var(--hig-separator-strong)] bg-[var(--hig-bg-elevated)] px-2 py-1 text-[12px] text-[var(--hig-label)] transition focus:border-[var(--hig-blue)] focus:outline-none focus:ring-[2.5px] focus:ring-[var(--hig-blue)]/20 disabled:cursor-not-allowed disabled:opacity-55";
 
-export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmin?: boolean }) {
+export function InvoicesPage({
+  token,
+  isAdmin = false,
+  canImport = true,
+  canApprove = true,
+}: {
+  token: string;
+  isAdmin?: boolean;
+  canImport?: boolean;
+  canApprove?: boolean;
+}) {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
   const [dragging, setDragging] = useState(false);
+  const [htmlPreview, setHtmlPreview] = useState<{
+    title: string;
+    subtitle: string;
+    html: string | null;
+    loading: boolean;
+    error: string | null;
+  } | null>(null);
   const [invoices, setInvoices] = useState<PurchaseInvoice[]>([]);
   const [brands, setBrands] = useState<Brand[]>([]);
-  const [sourceFilter, setSourceFilter] = useState<"MANUAL" | "AUTO" | "PENDING">("MANUAL");
+  const [sourceFilter, setSourceFilter] = useState<"APPROVED" | "PENDING">("APPROVED");
   const [selected, setSelected] = useState<PurchaseInvoice | null>(null);
   const [edits, setEdits] = useState<
     Record<
@@ -135,15 +155,10 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
   const [qBrandMargin, setQBrandMargin] = useState("30");
   const [qBrandRounding, setQBrandRounding] = useState<RoundingRule>("NEAREST_10");
 
-  // EDM e-Fatura modal state
   const [edmOpen, setEdmOpen] = useState(false);
   const [edmStatus, setEdmStatus] = useState<EDMStatus | null>(null);
-  const [edmStartDate, setEdmStartDate] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() - 90);
-    return d.toISOString().slice(0, 10);
-  });
-  const [edmEndDate, setEdmEndDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [edmStartDate, setEdmStartDate] = useState(() => shiftIsoDate(getIstanbulTodayIso(), -90));
+  const [edmEndDate, setEdmEndDate] = useState(() => getIstanbulTodayIso());
   const [edmDirection, setEdmDirection] = useState<"IN" | "OUT">("IN");
   const [edmLoading, setEdmLoading] = useState(false);
   const [edmImportingUuid, setEdmImportingUuid] = useState<string | null>(null);
@@ -190,9 +205,10 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
     setEdmImportingUuid(item.invoice_uuid);
     setEdmError(null);
     try {
+      const itemDir: "IN" | "OUT" = item.direction === "OUT" ? "OUT" : "IN";
       const imported = await api.importEdmInvoicesByUuids(token, {
         uuids: [item.invoice_uuid],
-        direction: edmDirection,
+        direction: itemDir,
         auto_approve: false,
       });
       await load();
@@ -220,14 +236,81 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
   };
 
   const load = useCallback(async () => {
-    const [invs, brs] = await Promise.all([api.listInvoices(token), api.listBrands(token)]);
-    setInvoices(invs);
-    setBrands(brs);
+    try {
+      const [invs, brs] = await Promise.all([api.listInvoices(token), api.listBrands(token)]);
+      setInvoices(invs);
+      setBrands(brs);
+    } catch (err) {
+      setFeedback({
+        status: "danger",
+        text: err instanceof Error ? err.message : "Faturalar yüklenemedi.",
+      });
+    }
   }, [token]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  const openSavedInvoiceHtml = async (inv: PurchaseInvoice) => {
+    setHtmlPreview({
+      title: inv.invoice_number,
+      subtitle: `${inv.supplier_name || ""} · ${inv.invoice_date}`,
+      html: null,
+      loading: true,
+      error: null,
+    });
+    try {
+      const res = await api.getInvoiceHtml(token, inv.id);
+      setHtmlPreview({
+        title: inv.invoice_number,
+        subtitle: `${inv.supplier_name || ""} · ${inv.invoice_date}`,
+        html: res.html,
+        loading: false,
+        error: null,
+      });
+    } catch (err) {
+      setHtmlPreview({
+        title: inv.invoice_number,
+        subtitle: `${inv.supplier_name || ""} · ${inv.invoice_date}`,
+        html: null,
+        loading: false,
+        error: err instanceof Error ? err.message : "Fatura HTML önizlemesi yüklenemedi.",
+      });
+    }
+  };
+
+  const openEdmInvoiceHtml = async (item: EDMInvoicePreviewItem) => {
+    setHtmlPreview({
+      title: item.invoice_number,
+      subtitle: `${item.supplier_name} · ${item.issue_date}`,
+      html: null,
+      loading: true,
+      error: null,
+    });
+    try {
+      const itemDir: "IN" | "OUT" = item.direction === "OUT" ? "OUT" : "IN";
+      const res = await api.previewEdmInvoiceHtml(token, {
+        invoice_uuid: item.invoice_uuid,
+        direction: itemDir,
+      });
+      setHtmlPreview({
+        title: item.invoice_number,
+        subtitle: `${item.supplier_name} · ${item.issue_date}`,
+        html: res.html,
+        loading: false,
+        error: null,
+      });
+    } catch (err) {
+      setHtmlPreview({
+        title: item.invoice_number,
+        subtitle: `${item.supplier_name} · ${item.issue_date}`,
+        html: null,
+        loading: false,
+        error: err instanceof Error ? err.message : "EDM fatura önizlemesi yüklenemedi.",
+      });
+    }
+  };
 
   const openInvoice = (inv: PurchaseInvoice) => {
     setSelected(inv);
@@ -280,6 +363,7 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
       }
       if (successCount > 0) {
         await load();
+        setSourceFilter("PENDING");
         if (lastUploaded) openInvoice(lastUploaded);
       }
       if (errors.length > 0 && successCount > 0) {
@@ -483,16 +567,47 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
   };
 
   const handleApprove = async () => {
-    if (!selected) return;
-    setBusy(true);
+    if (!selected || !canApprove) return;
     setFeedback(null);
+
+    const activeItems = selected.items.filter((item) => !edits[item.id]?.skip);
+    if (activeItems.length === 0) {
+      setFeedback({
+        status: "danger",
+        text: "En az bir fatura satırı dahil edilmelidir.",
+      });
+      return;
+    }
+
+    for (const item of activeItems) {
+      const e = edits[item.id];
+      const bid = e ? e.brand_id : item.brand_id || 0;
+      if (!bid) {
+        setFeedback({
+          status: "danger",
+          text: `Satır ${item.line_number} için geçerli bir marka seçilmelidir.`,
+        });
+        return;
+      }
+      const rawPrice = e ? e.final_sale_price.trim() : String(item.final_sale_price);
+      const parsedPrice = Number(rawPrice);
+      if (!rawPrice || !Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+        setFeedback({
+          status: "danger",
+          text: `Satır ${item.line_number} için 0'dan büyük geçerli bir satış fiyatı girilmelidir.`,
+        });
+        return;
+      }
+    }
+
+    setBusy(true);
     try {
       const itemsPayload = selected.items.map((item) => {
         const e = edits[item.id];
         return {
           item_id: item.id,
           skip: Boolean(e?.skip),
-          brand_id: e?.brand_id || item.brand_id || undefined,
+          brand_id: (e ? e.brand_id : item.brand_id) || undefined,
           parsed_model_code: e?.parsed_model_code,
           parsed_color_code: e?.parsed_color_code,
           parsed_ekartman: e?.parsed_ekartman,
@@ -516,6 +631,11 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
     }
   };
 
+  const approvedCount = useMemo(
+    () => invoices.filter((i) => i.status === "APPROVED").length,
+    [invoices]
+  );
+
   const pendingCount = useMemo(
     () => invoices.filter((i) => i.status === "DRAFT").length,
     [invoices]
@@ -525,10 +645,7 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
     if (sourceFilter === "PENDING") {
       return invoices.filter((i) => i.status === "DRAFT");
     }
-    if (sourceFilter === "AUTO") {
-      return invoices.filter((i) => i.source === "EDM_API" && i.status === "APPROVED");
-    }
-    return invoices.filter((i) => i.source !== "EDM_API");
+    return invoices.filter((i) => i.status === "APPROVED");
   }, [invoices, sourceFilter]);
 
   return (
@@ -586,11 +703,20 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
               </AppleBadge>
             }
             action={
-              selected.status === "DRAFT" && (
-                <AppleButton variant="filled" size="sm" disabled={busy} onClick={handleApprove}>
-                  <CheckCircle2 className="h-3.5 w-3.5" /> Onayla
+              <div className="flex flex-wrap items-center gap-2">
+                <AppleButton
+                  variant="tinted"
+                  size="sm"
+                  onClick={() => void openSavedInvoiceHtml(selected)}
+                >
+                  <FileText className="h-3.5 w-3.5" /> Fatura Önizle
                 </AppleButton>
-              )
+                {selected.status === "DRAFT" && canApprove && (
+                  <AppleButton variant="filled" size="sm" disabled={busy} onClick={handleApprove}>
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Onayla
+                  </AppleButton>
+                )}
+              </div>
             }
           />
 
@@ -657,8 +783,9 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
                   {selected.items.map((item) => {
                     const e = edits[item.id];
                     const isSkipped = Boolean(e?.skip);
-                    const editable = selected.status === "DRAFT" && !isSkipped;
-                    const missingBrand = editable && !(e?.brand_id || item.brand_id);
+                    const editable = selected.status === "DRAFT" && !isSkipped && canApprove;
+                    const resolvedBrandId = e ? e.brand_id : item.brand_id || 0;
+                    const missingBrand = editable && !resolvedBrandId;
                     return (
                       <tr
                         key={item.id}
@@ -679,13 +806,31 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
                           <div className="flex items-center gap-1">
                             <select
                               disabled={!editable}
-                              value={e?.brand_id || item.brand_id || ""}
-                              onChange={(ev) =>
-                                setEdits((prev) => ({
-                                  ...prev,
-                                  [item.id]: { ...prev[item.id], brand_id: Number(ev.target.value) },
-                                }))
-                              }
+                              value={resolvedBrandId || ""}
+                              onChange={(ev) => {
+                                const nextBid = Number(ev.target.value) || 0;
+                                const chosenBrand = brands.find((b) => b.id === nextBid);
+                                setEdits((prev) => {
+                                  const cur = prev[item.id];
+                                  const nextPrice = chosenBrand
+                                    ? String(
+                                        calcSuggestedPrice(
+                                          Number(item.net_cost_price || 0),
+                                          Number(chosenBrand.profit_margin_percent || 0),
+                                          chosenBrand.rounding_rule
+                                        )
+                                      )
+                                    : cur?.final_sale_price ?? String(item.final_sale_price);
+                                  return {
+                                    ...prev,
+                                    [item.id]: {
+                                      ...cur,
+                                      brand_id: nextBid,
+                                      final_sale_price: nextPrice,
+                                    },
+                                  };
+                                });
+                              }}
                               className={`${CELL_INPUT} cursor-pointer ${
                                 missingBrand ? "!border-amber-500 !bg-amber-50/60 dark:!bg-amber-950/30" : ""
                               }`}
@@ -818,7 +963,8 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
                           <input
                             disabled={!editable}
                             type="number"
-                            step="10"
+                            step="0.01"
+                            min="0"
                             value={e?.final_sale_price ?? item.final_sale_price}
                             onChange={(ev) =>
                               setEdits((prev) => ({
@@ -870,73 +1016,76 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
           badge={<AppleBadge tone="gray" mono>{filteredInvoices.length}</AppleBadge>}
           action={
             <div className="flex flex-wrap items-center gap-2">
-              <AppleSegmentedControl<"MANUAL" | "AUTO" | "PENDING">
+              <AppleSegmentedControl<"APPROVED" | "PENDING">
                 size="xs"
                 value={sourceFilter}
                 onChange={setSourceFilter}
                 options={[
-                  { value: "MANUAL", label: "Manuel" },
-                  { value: "AUTO", label: "Otomatik" },
+                  { value: "APPROVED", label: `Onaylılar (${approvedCount})` },
                   { value: "PENDING", label: `Onay Bekleyen (${pendingCount})` },
                 ]}
               />
-              <AppleButton
-                variant="tinted"
-                size="sm"
-                disabled={busy}
-                onClick={() => void openEdmModal()}
-              >
-                <CloudDownload className="h-3.5 w-3.5" /> EDM&apos;den Çek
-              </AppleButton>
-              <AppleButton
-                variant="filled"
-                size="sm"
-                disabled={busy}
-                onClick={() => fileRef.current?.click()}
-              >
-                <Upload className="h-3.5 w-3.5" /> XML Fatura Yükle
-              </AppleButton>
+              {canImport && (
+                <>
+                  <AppleButton
+                    variant="tinted"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void openEdmModal()}
+                  >
+                    <CloudDownload className="h-3.5 w-3.5" /> EDM&apos;den Çek
+                  </AppleButton>
+                  <AppleButton
+                    variant="filled"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => fileRef.current?.click()}
+                  >
+                    <Upload className="h-3.5 w-3.5" /> XML Fatura Yükle
+                  </AppleButton>
+                </>
+              )}
             </div>
           }
         />
         <div className="space-y-4 p-5">
-          <div
-            role="button"
-            tabIndex={0}
-            onClick={() => !busy && fileRef.current?.click()}
-            onKeyDown={(e) => {
-              if (!busy && (e.key === "Enter" || e.key === " ")) {
-                e.preventDefault();
-                fileRef.current?.click();
-              }
-            }}
-            className={`flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-[12px] border border-dashed px-4 py-4 text-center transition-all sm:flex-row sm:gap-3 ${
-              dragging
-                ? "border-[#C72232] bg-[#FDF2F3]/80 dark:bg-[#2B1719]/60"
-                : "border-[var(--hig-separator-strong)] bg-[var(--hig-bg)]/50 hover:border-[#C72232]/70 hover:bg-[#FDF2F3]/40 dark:hover:bg-[#2B1719]/25"
-            } ${busy ? "pointer-events-none opacity-60" : ""}`}
-          >
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#FDF2F3] text-[#C72232] dark:bg-[#2B1719]">
-              <Upload className="h-4 w-4" />
+          {canImport && (
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => !busy && fileRef.current?.click()}
+              onKeyDown={(e) => {
+                if (!busy && (e.key === "Enter" || e.key === " ")) {
+                  e.preventDefault();
+                  fileRef.current?.click();
+                }
+              }}
+              className={`flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-[12px] border border-dashed px-4 py-4 text-center transition-all sm:flex-row sm:gap-3 ${
+                dragging
+                  ? "border-[#C72232] bg-[#FDF2F3]/80 dark:bg-[#2B1719]/60"
+                  : "border-[var(--hig-separator-strong)] bg-[var(--hig-bg)]/50 hover:border-[#C72232]/70 hover:bg-[#FDF2F3]/40 dark:hover:bg-[#2B1719]/25"
+              } ${busy ? "pointer-events-none opacity-60" : ""}`}
+            >
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#FDF2F3] text-[#C72232] dark:bg-[#2B1719]">
+                <Upload className="h-4 w-4" />
+              </div>
+              <div className="text-[12.5px] text-[var(--hig-label-secondary)]">
+                <span className="font-semibold text-[var(--hig-label)]">
+                  {busy ? "XML işleniyor..." : "XML faturanızı buraya sürükleyip bırakın"}
+                </span>{" "}
+                <span className="text-[var(--hig-label-tertiary)]">
+                  veya dosya seçmek için tıklayın (.xml)
+                </span>
+              </div>
             </div>
-            <div className="text-[12.5px] text-[var(--hig-label-secondary)]">
-              <span className="font-semibold text-[var(--hig-label)]">
-                {busy ? "XML işleniyor..." : "XML faturanızı buraya sürükleyip bırakın"}
-              </span>{" "}
-              <span className="text-[var(--hig-label-tertiary)]">
-                veya dosya seçmek için tıklayın (.xml)
-              </span>
-            </div>
-          </div>
+          )}
           {filteredInvoices.length === 0 ? (
             <AppleEmptyState
               icon={<FileCode2 className="h-5 w-5" />}
               title={
                 sourceFilter === "PENDING"
                   ? "Onay bekleyen fatura yok"
-                  : sourceFilter === "MANUAL"
-                    ? "Manuel yüklenmiş fatura yok"
-                    : "EDM API üzerinden otomatik onaylanan fatura yok"
+                  : "Onaylanmış fatura yok"
               }
             />
           ) : (
@@ -948,6 +1097,7 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
                     <th className="pb-2.5 pr-4">Tedarikçi</th>
                     <th className="pb-2.5 pr-4">Tarih</th>
                     <th className="pb-2.5 pr-4">Kalem</th>
+                    <th className="pb-2.5 pr-4">Kaynak</th>
                     <th className="pb-2.5 pr-4">Durum</th>
                     <th className="pb-2.5 pr-4 text-right">Toplam</th>
                     <th className="pb-2.5 text-right">İşlem</th>
@@ -956,6 +1106,7 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
                 <tbody className="divide-y divide-[var(--hig-separator)]">
                   {filteredInvoices.map((inv) => {
                     const isSelected = selected?.id === inv.id;
+                    const isAuto = inv.source === "EDM_API" || inv.source === "EDM_SOAP";
                     return (
                       <tr
                         key={inv.id}
@@ -983,6 +1134,11 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
                           {inv.items.length}
                         </td>
                         <td className="py-3 pr-4">
+                          <AppleBadge tone={isAuto ? "blue" : "gray"}>
+                            {isAuto ? "Otomatik" : "Manuel"}
+                          </AppleBadge>
+                        </td>
+                        <td className="py-3 pr-4">
                           <AppleBadge tone={inv.status === "APPROVED" ? "green" : "orange"}>
                             {inv.status === "APPROVED" ? "Onaylandı" : "Taslak"}
                           </AppleBadge>
@@ -994,12 +1150,19 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
                           <div className="inline-flex items-center justify-end gap-1.5">
                             <AppleButton
                               size="xs"
+                              variant="gray"
+                              onClick={() => void openSavedInvoiceHtml(inv)}
+                            >
+                              <FileText className="h-3.5 w-3.5" /> Önizle
+                            </AppleButton>
+                            <AppleButton
+                              size="xs"
                               variant={isSelected ? "filled" : "tinted"}
                               onClick={() => openInvoice(inv)}
                             >
                               <Eye className="h-3.5 w-3.5" /> Aç
                             </AppleButton>
-                            {isAdmin && (
+                            {isAdmin && inv.status === "DRAFT" && (
                               <AppleButton
                                 size="xs"
                                 variant="destructive"
@@ -1189,7 +1352,14 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
                 <AppleFormField label="Fatura Yönü">
                   <AppleSelect
                     value={edmDirection}
-                    onChange={(e) => setEdmDirection(e.target.value as "IN" | "OUT")}
+                    onChange={(e) => {
+                      const nextDir = e.target.value as "IN" | "OUT";
+                      setEdmDirection(nextDir);
+                      setEdmItems([]);
+                      if (edmStatus?.configured) {
+                        void fetchEdmPreview(edmStartDate, edmEndDate, nextDir);
+                      }
+                    }}
                   >
                     <option value="IN">Gelen Faturalar (Alış)</option>
                     <option value="OUT">Giden Faturalar</option>
@@ -1255,19 +1425,28 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
                               {item.currency_code}
                             </td>
                             <td className="whitespace-nowrap px-3 py-2 text-right">
-                              {item.already_imported ? (
-                                <AppleBadge tone="green">Sistemde Var</AppleBadge>
-                              ) : (
+                              <div className="inline-flex items-center justify-end gap-1.5">
                                 <AppleButton
                                   size="xs"
-                                  variant="tinted"
-                                  disabled={Boolean(edmImportingUuid)}
-                                  onClick={() => void handleEdmImportOne(item)}
+                                  variant="gray"
+                                  onClick={() => void openEdmInvoiceHtml(item)}
                                 >
-                                  <CloudDownload className="h-3 w-3" />
-                                  {isImporting ? "Aktarılıyor..." : "Taslak Aktar"}
+                                  <FileText className="h-3 w-3" /> Önizle
                                 </AppleButton>
-                              )}
+                                {item.already_imported ? (
+                                  <AppleBadge tone="green">Sistemde Var</AppleBadge>
+                                ) : (
+                                  <AppleButton
+                                    size="xs"
+                                    variant="tinted"
+                                    disabled={Boolean(edmImportingUuid)}
+                                    onClick={() => void handleEdmImportOne(item)}
+                                  >
+                                    <CloudDownload className="h-3 w-3" />
+                                    {isImporting ? "Aktarılıyor..." : "Taslak Aktar"}
+                                  </AppleButton>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );
@@ -1278,6 +1457,53 @@ export function InvoicesPage({ token, isAdmin = false }: { token: string; isAdmi
               )}
             </>
           )}
+        </div>
+      </AppleSheet>
+
+      <AppleSheet
+        open={Boolean(htmlPreview)}
+        onClose={() => setHtmlPreview(null)}
+        maxWidth="max-w-5xl"
+        title={`e-Fatura Görünümü · ${htmlPreview?.title || ""}`}
+        description={htmlPreview?.subtitle}
+      >
+        <div className="space-y-3">
+          {htmlPreview?.html && (
+            <div className="flex justify-end">
+              <AppleButton
+                size="xs"
+                variant="tinted"
+                onClick={() => {
+                  if (!htmlPreview.html) return;
+                  const blob = new Blob([htmlPreview.html], {
+                    type: "text/html;charset=utf-8",
+                  });
+                  const blobUrl = URL.createObjectURL(blob);
+                  window.open(blobUrl, "_blank", "noopener,noreferrer");
+                  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+                }}
+              >
+                <Printer className="h-3.5 w-3.5" /> Yeni Sekmede Aç / Yazdır
+              </AppleButton>
+            </div>
+          )}
+
+          {htmlPreview?.loading ? (
+            <div className="py-16 text-center text-[13px] text-[var(--hig-label-secondary)]">
+              Resmi e-Fatura görünümü hazırlanıyor...
+            </div>
+          ) : htmlPreview?.error ? (
+            <AppleBanner status="danger" message={htmlPreview.error} />
+          ) : htmlPreview?.html ? (
+            <div className="overflow-hidden rounded-[10px] border border-[var(--hig-separator)] bg-white">
+              <iframe
+                title={htmlPreview.title}
+                sandbox=""
+                srcDoc={htmlPreview.html}
+                className="h-[72vh] w-full bg-white"
+              />
+            </div>
+          ) : null}
         </div>
       </AppleSheet>
     </div>

@@ -1,15 +1,22 @@
 # Created by Vioniqa
 import re
 from decimal import Decimal
-from typing import Optional
+from typing import Annotated, Optional
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import selectinload
 
-from app.core.deps import DBSession, StaffOrAdminUser
-from app.models.enums import SaleStatus
-from app.models.models import Patient, SalesForm, SalesFormItem
+from app.core.audit import model_to_dict, record_audit_log
+from app.core.deps import (
+    DBSession,
+    require_any_permission,
+    require_permission,
+    resolve_user_allowed_branch_ids,
+    resolve_user_permissions,
+)
+from app.models.enums import AuditAction, SaleStatus, UserRole
+from app.models.models import Patient, SalesForm, SalesFormItem, User
 from app.schemas.patient import (
     PatientCreate,
     PatientDetailRead,
@@ -18,6 +25,12 @@ from app.schemas.patient import (
 )
 from app.api.endpoints.sales import _to_read as sale_to_read
 from app.services.pricing import round_money
+
+PatientViewer = Annotated[
+    User,
+    Depends(require_any_permission(("patients", "view"), ("pos", "view"))),
+]
+PatientEditor = Annotated[User, Depends(require_permission("patients", "edit"))]
 
 router = APIRouter(prefix="/patients", tags=["Hasta Takibi (Patients)"])
 
@@ -29,9 +42,22 @@ def normalize_phone(raw: str | None) -> str:
         digits = digits[-10:]
     return digits
 
-def _to_patient_read(patient: Patient) -> PatientRead:
+def _filter_sales_for_user(sales: list[SalesForm], user: User) -> list[SalesForm]:
+    perms = resolve_user_permissions(user)
+    if user.role == UserRole.ADMIN or perms.get("executive_summary", {}).get("view", False):
+        return list(sales)
+    allowed = set(resolve_user_allowed_branch_ids(user))
+    allowed.add(user.branch_id)
+    return [s for s in sales if s.branch_id in allowed]
+
+def _to_patient_read(patient: Patient, user: User | None = None) -> PatientRead:
+    visible_sales = (
+        _filter_sales_for_user(patient.sales_forms or [], user)
+        if user is not None
+        else list(patient.sales_forms or [])
+    )
     completed_sales = [
-        s for s in (patient.sales_forms or []) if s.status == SaleStatus.COMPLETED
+        s for s in visible_sales if s.status == SaleStatus.COMPLETED
     ]
     total_spent = round_money(
         sum((s.total_amount for s in completed_sales), Decimal("0.00"))
@@ -59,7 +85,7 @@ def _to_patient_read(patient: Patient) -> PatientRead:
 
 @router.get("", response_model=list[PatientRead])
 async def list_patients(
-    _user: StaffOrAdminUser,
+    user: PatientViewer,
     db: DBSession,
     search: Optional[str] = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
@@ -80,12 +106,12 @@ async def list_patients(
         )
     stmt = stmt.order_by(Patient.updated_at.desc(), Patient.id.desc()).limit(limit)
     rows = (await db.execute(stmt)).scalars().all()
-    return [_to_patient_read(p) for p in rows]
+    return [_to_patient_read(p, user) for p in rows]
 
 @router.get("/{patient_id}", response_model=PatientDetailRead)
 async def get_patient(
     patient_id: int,
-    _user: StaffOrAdminUser,
+    user: PatientViewer,
     db: DBSession,
 ) -> PatientDetailRead:
     patient = (
@@ -104,9 +130,10 @@ async def get_patient(
     ).scalar_one_or_none()
     if patient is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Hasta bulunamadı.")
-    base = _to_patient_read(patient)
+    base = _to_patient_read(patient, user)
+    visible_sales = _filter_sales_for_user(patient.sales_forms or [], user)
     ordered_sales = sorted(
-        patient.sales_forms or [],
+        visible_sales,
         key=lambda s: (s.created_at, s.id),
         reverse=True,
     )
@@ -118,7 +145,7 @@ async def get_patient(
 @router.post("", response_model=PatientRead, status_code=status.HTTP_201_CREATED)
 async def create_patient(
     payload: PatientCreate,
-    user: StaffOrAdminUser,
+    user: PatientEditor,
     db: DBSession,
 ) -> PatientRead:
     clean_first = payload.first_name.strip()
@@ -154,6 +181,16 @@ async def create_patient(
         notes=payload.notes,
     )
     db.add(patient)
+    await db.flush()
+    await record_audit_log(
+        db,
+        action=AuditAction.PATIENT_CREATE,
+        entity_type="Patient",
+        entity_id=patient.id,
+        user=user,
+        new_values=model_to_dict(patient),
+        description=f"Yeni hasta kaydı oluşturuldu: {patient.full_name}",
+    )
     await db.commit()
     refreshed = (
         await db.execute(
@@ -162,13 +199,13 @@ async def create_patient(
             .where(Patient.id == patient.id)
         )
     ).scalar_one()
-    return _to_patient_read(refreshed)
+    return _to_patient_read(refreshed, user)
 
 @router.put("/{patient_id}", response_model=PatientRead)
 async def update_patient(
     patient_id: int,
     payload: PatientUpdate,
-    _user: StaffOrAdminUser,
+    user: PatientEditor,
     db: DBSession,
 ) -> PatientRead:
     patient = (
@@ -181,11 +218,30 @@ async def update_patient(
     if patient is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Hasta bulunamadı.")
 
-    for field, val in payload.model_dump(exclude_unset=True).items():
+    old_snapshot = model_to_dict(patient)
+    update_data = payload.model_dump(exclude_unset=True)
+    for nf in ("first_name", "last_name", "has_glasses_rx", "has_lens_rx"):
+        if nf in update_data and update_data[nf] is None:
+            update_data.pop(nf)
+    for field, val in update_data.items():
         if isinstance(val, str):
             val = val.strip()
+            if field in ("phone", "address", "notes") and not val:
+                val = None
+            elif field in ("first_name", "last_name") and not val:
+                continue
         setattr(patient, field, val)
 
+    await record_audit_log(
+        db,
+        action=AuditAction.PATIENT_UPDATE,
+        entity_type="Patient",
+        entity_id=patient.id,
+        user=user,
+        old_values=old_snapshot,
+        new_values=model_to_dict(patient),
+        description=f"Hasta kaydı güncellendi: {patient.full_name}",
+    )
     await db.commit()
     refreshed = (
         await db.execute(
@@ -194,4 +250,4 @@ async def update_patient(
             .where(Patient.id == patient.id)
         )
     ).scalar_one()
-    return _to_patient_read(refreshed)
+    return _to_patient_read(refreshed, user)

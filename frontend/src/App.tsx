@@ -1,12 +1,14 @@
 /* Created by Vioniqa */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Barcode,
   BookOpenCheck,
   Building2,
   ChevronDown,
   ChevronUp,
+  Database,
   FileCode2,
+  Globe,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -37,9 +39,12 @@ import {
   BrandLogo,
 } from "./components/AppleUI";
 import { BranchLedgerDashboard } from "./components/BranchLedgerDashboard";
+import { DataManagementPage } from "./components/DataManagementPage";
 import { ExecutiveSummaryPage } from "./components/ExecutiveSummaryPage";
+import { MarketplacesPage } from "./components/MarketplacesPage";
 import { OpticalPosForm } from "./components/OpticalPosForm";
 import { PatientsPage } from "./components/PatientsPage";
+import { StaffPermissionsPanel } from "./components/StaffPermissionsPanel";
 import { ThemesPage } from "./components/ThemesPage";
 import { InvoicesPage } from "./pages/InvoicesPage";
 import { ProductsPage } from "./pages/ProductsPage";
@@ -48,8 +53,8 @@ import { AtelierAppShell } from "./atelier/AtelierAppShell";
 import { FioriAppShell } from "./fiori/FioriAppShell";
 import { MagicAppShell } from "./magicui/MagicAppShell";
 import { UuiAppShell } from "./uui/UuiAppShell";
-import { canViewTab, getFirstAllowedTab } from "./utils/permissions";
-import { api, ApiError } from "./services/api";
+import { canAction, canViewTab, getFirstAllowedTab } from "./utils/permissions";
+import { api, ApiError, setUnauthorizedHandler } from "./services/api";
 import type { AuditLogItem, Branch, PublicBranch, User, UserRole } from "./types/erp";
 
 export type ActiveTab =
@@ -186,6 +191,34 @@ export default function App() {
     document.documentElement.setAttribute("data-theme", mode);
   };
 
+  const initialBootRef = useRef(true);
+
+  const resetClientSession = useCallback((expiredNotice?: string) => {
+    localStorage.removeItem("renk_optik_token");
+    initialBootRef.current = true;
+    setToken(null);
+    setUser(null);
+    setBranches([]);
+    setUsername("");
+    setPassword("");
+    setAuditLogs([]);
+    setAuditError(null);
+    setUsersList([]);
+    setUsersError(null);
+    setCreateMsg(null);
+    setMobileMenuOpen(false);
+    if (expiredNotice) {
+      setLoginError(expiredNotice);
+    }
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      resetClientSession("Oturum süreniz doldu veya yetkileriniz güncellendi. Lütfen tekrar giriş yapın.");
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [resetClientSession]);
+
   const loadAuthProfile = useCallback(async (authToken: string) => {
     try {
       const [me, brs] = await Promise.all([
@@ -194,17 +227,17 @@ export default function App() {
       ]);
       setUser(me);
       setBranches(brs);
+      const isInitialBoot = initialBootRef.current;
+      initialBootRef.current = false;
       setActiveTab((prev) => {
         if (!canViewTab(me, prev)) return getFirstAllowedTab(me) as ActiveTab;
-        if (prev === "pos" && me.role === "ADMIN") return "executive_summary";
+        if (isInitialBoot && prev === "pos" && me.role === "ADMIN") return "executive_summary";
         return prev;
       });
     } catch {
-      localStorage.removeItem("renk_optik_token");
-      setToken(null);
-      setUser(null);
+      resetClientSession();
     }
-  }, []);
+  }, [resetClientSession]);
 
   useEffect(() => {
     api
@@ -251,6 +284,8 @@ export default function App() {
     setLoginError(null);
     try {
       const res = await api.login(username, password, loginBranchId);
+      setPassword("");
+      initialBootRef.current = false;
       localStorage.setItem("renk_optik_token", res.access_token);
       setToken(res.access_token);
       setUser(res.user);
@@ -271,7 +306,12 @@ export default function App() {
       localStorage.setItem("renk_optik_token", res.access_token);
       setToken(res.access_token);
       setUser(res.user);
-    } catch {} finally {
+    } catch (err) {
+      setCreateMsg({
+        type: "danger",
+        text: err instanceof Error ? err.message : "Şube değiştirilemedi.",
+      });
+    } finally {
       setBranchSwitchBusy(false);
     }
   };
@@ -308,13 +348,11 @@ export default function App() {
       try {
         await api.logout(token);
       } catch {
-        // ignore
+        setLoginError(null);
       }
     }
-    localStorage.removeItem("renk_optik_token");
-    setToken(null);
-    setUser(null);
-    setMobileMenuOpen(false);
+    setLoginError(null);
+    resetClientSession();
   };
 
   const handleCreateUser = async (e: React.FormEvent) => {
@@ -487,7 +525,11 @@ export default function App() {
         { id: "audit", label: "Denetim Kayıtları", icon: ShieldCheck, adminOnly: true },
         { id: "users", label: "Personel Yönetimi", icon: Users, adminOnly: true },
         ...(isAdmin
-          ? [{ id: "themes" as ActiveTab, label: "Temalar", icon: Palette, adminOnly: true }]
+          ? [
+              { id: "marketplaces" as ActiveTab, label: "Pazaryerleri", icon: Globe, adminOnly: true },
+              { id: "themes" as ActiveTab, label: "Temalar", icon: Palette, adminOnly: true },
+              { id: "data_admin" as ActiveTab, label: "Veriler", icon: Database, adminOnly: true },
+            ]
           : []),
       ],
     },
@@ -892,7 +934,10 @@ export default function App() {
         newRole={newRole}
         setNewRole={setNewRole}
         newBranchId={newBranchId}
-        setNewBranchId={setNewBranchId}
+        setNewBranchId={(id) => {
+          setNewBranchId(id);
+          setNewAllowedBranches([id]);
+        }}
         createBusy={createBusy}
         createUserOpen={createUserOpen}
         setCreateUserOpen={setCreateUserOpen}
@@ -977,16 +1022,38 @@ export default function App() {
         <main className="flex-1 overflow-y-auto px-5 py-6 lg:px-8 lg:py-7">
           <div className="mx-auto max-w-[1220px] space-y-6">
             {activeTab === "executive_summary" && (
-              <ExecutiveSummaryPage skin="apple" token={token} isAdmin={isAdmin} />
+              <ExecutiveSummaryPage
+                skin="apple"
+                token={token}
+                isAdmin={canViewTab(user, "executive_summary")}
+              />
             )}
             {activeTab === "dashboard_atakum" && (
-              <BranchLedgerDashboard skin="apple" token={token} isAdmin={isAdmin} branchId={1} />
+              <BranchLedgerDashboard
+                skin="apple"
+                token={token}
+                isAdmin={canViewTab(user, "dashboard_atakum")}
+                branchId={1}
+              />
             )}
             {activeTab === "dashboard_meydan" && (
-              <BranchLedgerDashboard skin="apple" token={token} isAdmin={isAdmin} branchId={2} />
+              <BranchLedgerDashboard
+                skin="apple"
+                token={token}
+                isAdmin={canViewTab(user, "dashboard_meydan")}
+                branchId={2}
+              />
             )}
             {activeTab === "pos" && (
-              <OpticalPosForm key={`pos-${user.branch_id}`} skin="apple" token={token} mode="form" />
+              <OpticalPosForm
+                key={`pos-${user.branch_id}`}
+                skin="apple"
+                token={token}
+                mode="form"
+                canCreate={canAction(user, "pos", "create")}
+                canEdit={canAction(user, "pos", "edit")}
+                canCancel={canAction(user, "pos", "cancel")}
+              />
             )}
             {activeTab === "daily_ledger" && (
               <OpticalPosForm
@@ -994,15 +1061,43 @@ export default function App() {
                 skin="apple"
                 token={token}
                 mode="history"
+                canCreate={canAction(user, "pos", "create")}
+                canEdit={canAction(user, "pos", "edit")}
+                canCancel={canAction(user, "pos", "cancel")}
               />
             )}
-            {activeTab === "patients" && <PatientsPage key={`pt-${user.branch_id}`} skin="apple" token={token} />}
-            {activeTab === "invoices" && (
-              <InvoicesPage key={`inv-${user.branch_id}`} token={token} isAdmin={isAdmin} />
+            {activeTab === "patients" && (
+              <PatientsPage
+                key={`pt-${user.branch_id}`}
+                skin="apple"
+                token={token}
+                canEdit={canAction(user, "patients", "edit")}
+              />
             )}
-            {activeTab === "products" && <ProductsPage key={`prd-${user.branch_id}`} token={token} />}
+            {activeTab === "invoices" && (
+              <InvoicesPage
+                key={`inv-${user.branch_id}`}
+                token={token}
+                isAdmin={isAdmin}
+                canImport={canAction(user, "invoices", "import")}
+                canApprove={canAction(user, "invoices", "approve")}
+              />
+            )}
+            {activeTab === "products" && (
+              <ProductsPage
+                key={`prd-${user.branch_id}`}
+                token={token}
+                isAdmin={isAdmin}
+                canEdit={canAction(user, "products", "edit")}
+              />
+            )}
             {activeTab === "suppliers_brands" && (
-              <SuppliersBrandsPage token={token} isAdmin={isAdmin} />
+              <SuppliersBrandsPage
+                token={token}
+                isAdmin={canAction(user, "suppliers_brands", "manage")}
+                canEdit={canAction(user, "suppliers_brands", "edit")}
+                canDelete={isAdmin}
+              />
             )}
             {activeTab === "themes" && isAdmin && (
               <ThemesPage
@@ -1011,6 +1106,10 @@ export default function App() {
                 dark={dark}
                 setTheme={setTheme}
               />
+            )}
+            {activeTab === "data_admin" && isAdmin && <DataManagementPage token={token} />}
+            {activeTab === "marketplaces" && isAdmin && (
+              <MarketplacesPage token={token} branches={branchOptions} />
             )}
 
             {/* Audit Logs View */}
@@ -1162,84 +1261,23 @@ export default function App() {
                         </AppleButton>
                       }
                     />
-                    <div className="overflow-x-auto p-5">
-                      <table className="w-full text-[13.5px]">
-                        <thead>
-                          <tr className="border-b border-[var(--hig-separator)] text-left text-[11px] font-semibold tracking-[0.03em] uppercase text-[var(--hig-label-tertiary)]">
-                            <th className="pb-2.5 pr-4">Ad Soyad</th>
-                            <th className="pb-2.5 pr-4">Kullanıcı</th>
-                            <th className="pb-2.5 pr-4">Şube</th>
-                            <th className="pb-2.5 pr-4">E-posta</th>
-                            <th className="pb-2.5 pr-4">Rol</th>
-                            <th className="pb-2.5 text-right">Son Giriş</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[var(--hig-separator)]">
-                          {usersList.map((u) => (
-                            <tr
-                              key={u.id}
-                              className="transition-colors hover:bg-[var(--hig-fill)]/50"
-                            >
-                              <td className="py-3 pr-4">
-                                <div className="flex items-center gap-2.5">
-                                  <span
-                                    className={`flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${
-                                      u.role === "ADMIN"
-                                        ? "bg-[var(--hig-blue-soft)] text-[var(--hig-blue)]"
-                                        : "bg-[var(--hig-orange-soft)] text-[var(--hig-orange)]"
-                                    }`}
-                                  >
-                                    {getInitials(u.full_name || u.username)}
-                                  </span>
-                                  <span className="font-medium text-[var(--hig-label)]">
-                                    {u.full_name}
-                                  </span>
-                                </div>
-                              </td>
-                              <td className="py-3 pr-4 font-mono text-[12.5px] text-[var(--hig-label-secondary)]">
-                                {u.username}
-                              </td>
-                              <td className="py-3 pr-4">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  {branchOptions.map((b) => {
-                                    const uAllowed = u.allowed_branch_ids?.length
-                                      ? u.allowed_branch_ids
-                                      : [u.branch_id];
-                                    const has = uAllowed.includes(b.id);
-                                    return (
-                                      <button
-                                        key={b.id}
-                                        type="button"
-                                        disabled={u.role === "ADMIN"}
-                                        onClick={() => void handleToggleUserBranch(u, b.id)}
-                                        className={`cursor-pointer rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold transition disabled:cursor-default ${
-                                          has
-                                            ? "bg-[var(--hig-blue)] text-white"
-                                            : "border border-[var(--hig-separator-strong)] text-[var(--hig-label-tertiary)] hover:bg-[var(--hig-fill)]"
-                                        }`}
-                                      >
-                                        {has ? "✓ " : ""}
-                                        {b.name}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              </td>
-                              <td className="py-3 pr-4 text-[var(--hig-label-secondary)]">
-                                {u.email}
-                              </td>
-                              <td className="py-3 pr-4">
-                                <AppleBadge tone={u.role === "ADMIN" ? "blue" : "orange"}>
-                                  {u.role}
-                                </AppleBadge>
-                              </td>
-                              <td className="py-3 text-right font-mono text-[12px] text-[var(--hig-label-secondary)] tabular-nums">
-                                {formatDateTime(u.last_login_at)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                    <div className="p-5">
+                      <StaffPermissionsPanel
+                        token={token}
+                        usersList={usersList}
+                        branches={branchOptions}
+                        canManage={canAction(user, "users", "manage")}
+                        isAdmin={isAdmin}
+                        onToggleUserBranch={handleToggleUserBranch}
+                        onUserUpdated={(updated) => {
+                          setUsersList((prev) =>
+                            prev.map((u) => (u.id === updated.id ? updated : u))
+                          );
+                          if (user && updated.id === user.id) {
+                            setUser(updated);
+                          }
+                        }}
+                      />
                     </div>
                   </AppleCard>
                 )}

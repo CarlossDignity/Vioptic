@@ -10,6 +10,7 @@ import type {
   MonthlyCashLedger,
   SalesForm,
 } from "../types/erp";
+import { getIstanbulTodayIso, getIstanbulYearMonth, shiftIsoDate } from "../utils/date";
 import { AtelierButton, AtelierSection, AtelierUnderlineTabs } from "./AtelierUI";
 
 const MONTHS_TR = [
@@ -42,20 +43,12 @@ function formatDayShort(iso: string) {
   return `${String(d).padStart(2, "0")}.${String(m).padStart(2, "0")}.${String(y).slice(-2)}`;
 }
 
-function shiftIsoDate(iso: string, deltaDays: number) {
-  const [y, m, d] = iso.split("-").map(Number);
-  const dt = new Date(y, m - 1, d + deltaDays);
-  const yy = dt.getFullYear();
-  const mm = String(dt.getMonth() + 1).padStart(2, "0");
-  const dd = String(dt.getDate()).padStart(2, "0");
-  return `${yy}-${mm}-${dd}`;
-}
-
 function formatTimeOnly(iso: string) {
   try {
     return new Intl.DateTimeFormat("tr-TR", {
       hour: "2-digit",
       minute: "2-digit",
+      timeZone: "Europe/Istanbul",
     }).format(new Date(iso));
   } catch {
     return "—";
@@ -63,18 +56,29 @@ function formatTimeOnly(iso: string) {
 }
 
 function parseSaleLens(sale: SalesForm): { name: string; price: number } {
-  const rawItems = sale.items.map((it) => it.lens_info).filter((v): v is string => Boolean(v));
-  if (rawItems.length === 0) return { name: "", price: 0 };
   const names: string[] = [];
   let totalPrice = 0;
-  for (const raw of rawItems) {
+  for (const it of sale.items) {
+    const raw = (it.lens_info || "").trim();
+    const structuredPrice = Number(it.lens_price || 0);
+    if (structuredPrice > 0) {
+      totalPrice += structuredPrice;
+      const m = raw.match(/^(.*?)\s*\(₺\s*[\d.,]+\)\s*$/);
+      if (m && m[1].trim()) {
+        names.push(m[1].trim());
+      } else if (raw) {
+        names.push(raw);
+      }
+      continue;
+    }
+    if (!raw) continue;
     const m = raw.match(/^(.*?)\s*\(₺\s*([\d.,]+)\)\s*$/);
     if (m) {
       if (m[1].trim()) names.push(m[1].trim());
       const parsed = Number(m[2].replace(/\./g, "").replace(",", "."));
       if (Number.isFinite(parsed) && parsed > 0) totalPrice += parsed;
-    } else if (raw.trim()) {
-      names.push(raw.trim());
+    } else {
+      names.push(raw);
     }
   }
   return { name: names.join(", "), price: Number(totalPrice.toFixed(2)) };
@@ -103,18 +107,22 @@ export function AtelierExecutivePage({
   token: string;
   isAdmin: boolean;
 }) {
-  const now = useMemo(() => new Date(), []);
-  const todayIso = useMemo(() => now.toISOString().slice(0, 10), [now]);
+  const todayIso = useMemo(() => getIstanbulTodayIso(), []);
+  const currentYm = useMemo(() => getIstanbulYearMonth(), []);
 
-  const [selectedYear, setSelectedYear] = useState(() => now.getFullYear());
-  const [selectedMonth, setSelectedMonth] = useState(() => now.getMonth() + 1);
+  const [selectedYear, setSelectedYear] = useState(() => currentYm.year);
+  const [selectedMonth, setSelectedMonth] = useState(() => currentYm.month);
   const [dayFilter, setDayFilter] = useState<"last3" | "last7" | "all">("last3");
+  const [atakumDate, setAtakumDate] = useState(todayIso);
+  const [meydanDate, setMeydanDate] = useState(todayIso);
 
   const [allSum, setAllSum] = useState<DashboardSummary | null>(null);
   const [atakumSum, setAtakumSum] = useState<DashboardSummary | null>(null);
   const [meydanSum, setMeydanSum] = useState<DashboardSummary | null>(null);
   const [monthlyAtakum, setMonthlyAtakum] = useState<MonthlyCashLedger | null>(null);
   const [monthlyMeydan, setMonthlyMeydan] = useState<MonthlyCashLedger | null>(null);
+  const [atakumDailySales, setAtakumDailySales] = useState<SalesForm[]>([]);
+  const [meydanDailySales, setMeydanDailySales] = useState<SalesForm[]>([]);
   const [overview, setOverview] = useState<ExecutiveOverview | null>(null);
   const [recentSales, setRecentSales] = useState<SalesForm[]>([]);
   const [salesBranchFilter, setSalesBranchFilter] = useState<"all" | "1" | "2">("all");
@@ -124,7 +132,7 @@ export function AtelierExecutivePage({
   const selectedMonthKey = `${selectedYear}-${String(selectedMonth).padStart(2, "0")}`;
   const selectedMonthLabel = `${MONTHS_TR[selectedMonth - 1]} ${selectedYear}`;
   const isCurrentMonth =
-    selectedYear === now.getFullYear() && selectedMonth === now.getMonth() + 1;
+    selectedYear === currentYm.year && selectedMonth === currentYm.month;
 
   const shiftMonth = (delta: number) => {
     const dt = new Date(selectedYear, selectedMonth - 1 + delta, 1);
@@ -137,20 +145,31 @@ export function AtelierExecutivePage({
     setLoading(true);
     setError(null);
     try {
-      const [sAll, sAtakum, sMeydan, mAtakum, mMeydan, ov, salesList] = await Promise.all([
+      const [sAll, sAtakum, sMeydan, mAtakum, mMeydan, dAtakum, dMeydan, ov, salesList] = await Promise.all([
         api.getDashboardSummary(token),
         api.getDashboardSummary(token, 1),
         api.getDashboardSummary(token, 2),
         api.getMonthlyCashLedger(token, { year: selectedYear, month: selectedMonth, branchId: 1 }),
         api.getMonthlyCashLedger(token, { year: selectedYear, month: selectedMonth, branchId: 2 }),
+        api.listSales(token, { saleDate: atakumDate, branchId: 1, limit: 200 }).catch(() => [] as SalesForm[]),
+        api.listSales(token, { saleDate: meydanDate, branchId: 2, limit: 200 }).catch(() => [] as SalesForm[]),
         api.getExecutiveOverview(token),
-        api.listSales(token, { allBranches: true, limit: 30 }).catch(() => [] as SalesForm[]),
+        api
+          .listSales(
+            token,
+            salesBranchFilter === "all"
+              ? { allBranches: true, limit: 30 }
+              : { branchId: Number(salesBranchFilter), limit: 30 }
+          )
+          .catch(() => [] as SalesForm[]),
       ]);
       setAllSum(sAll);
       setAtakumSum(sAtakum);
       setMeydanSum(sMeydan);
       setMonthlyAtakum(mAtakum);
       setMonthlyMeydan(mMeydan);
+      setAtakumDailySales(dAtakum);
+      setMeydanDailySales(dMeydan);
       setOverview(ov);
       setRecentSales(salesList);
     } catch (err) {
@@ -158,7 +177,7 @@ export function AtelierExecutivePage({
     } finally {
       setLoading(false);
     }
-  }, [token, isAdmin, selectedYear, selectedMonth]);
+  }, [token, isAdmin, selectedYear, selectedMonth, atakumDate, meydanDate, salesBranchFilter]);
 
   useEffect(() => {
     load();
@@ -203,6 +222,155 @@ export function AtelierExecutivePage({
       : dayFilter === "last7"
         ? "SON 7 GÜN TOPLAM"
         : `${selectedMonthLabel.toUpperCase()} TOPLAM`;
+
+  const computeCompletedTotals = (rows: SalesForm[]) =>
+    rows
+      .filter((s) => s.status === "COMPLETED")
+      .reduce(
+        (acc, s) => ({
+          count: acc.count + 1,
+          cash: acc.cash + Number(s.cash_amount || 0),
+          card: acc.card + Number(s.card_amount || 0),
+          total: acc.total + Number(s.total_amount || 0),
+        }),
+        { count: 0, cash: 0, card: 0, total: 0 }
+      );
+
+  const atakumDailyTotals = useMemo(
+    () => computeCompletedTotals(atakumDailySales),
+    [atakumDailySales]
+  );
+  const meydanDailyTotals = useMemo(
+    () => computeCompletedTotals(meydanDailySales),
+    [meydanDailySales]
+  );
+
+  const renderBranchDailyLedger = (
+    index: string,
+    branchName: string,
+    dateVal: string,
+    setDateVal: React.Dispatch<React.SetStateAction<string>>,
+    rows: SalesForm[],
+    totals: { count: number; cash: number; card: number; total: number }
+  ) => (
+    <AtelierSection
+      index={index}
+      title={`${branchName} · Günlük Kasa Defteri`}
+      meta={`${totals.count} işlem`}
+      action={
+        <div className="flex items-center gap-2">
+          {dateVal !== todayIso && (
+            <AtelierButton size="xs" variant="outline" onClick={() => setDateVal(todayIso)}>
+              Bugün
+            </AtelierButton>
+          )}
+          <div className="inline-flex h-7.5 items-center border border-[#DCDCDC] bg-white dark:border-[#333333] dark:bg-[#191919]">
+            <button
+              type="button"
+              title="Önceki Gün"
+              onClick={() => setDateVal((d) => shiftIsoDate(d, -1))}
+              className="flex h-full w-6.5 cursor-pointer items-center justify-center text-[#878787] hover:text-[#171717] dark:hover:text-white"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <span className="px-2.5 font-mono text-[11.5px] font-medium">
+              {formatDayShort(dateVal)}
+            </span>
+            <button
+              type="button"
+              title="Sonraki Gün"
+              disabled={dateVal >= todayIso}
+              onClick={() => setDateVal((d) => shiftIsoDate(d, 1))}
+              className="flex h-full w-6.5 cursor-pointer items-center justify-center text-[#878787] disabled:opacity-30"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      }
+    >
+      <div className="max-h-[380px] overflow-auto">
+        <table className="w-full text-[12px]">
+          <thead className="sticky top-0 z-10 border-b border-[#DCDCDC] bg-white font-mono text-[10px] font-bold uppercase text-[#878787] dark:border-[#303030] dark:bg-[#191919]">
+            <tr>
+              <th className="whitespace-nowrap px-2.5 py-2.5 text-left">Saat</th>
+              <th className="whitespace-nowrap px-2 py-2.5 text-left">Hasta</th>
+              <th className="whitespace-nowrap px-2 py-2.5 text-left">Cam</th>
+              <th className="whitespace-nowrap px-2 py-2.5 text-right">Cam Fiyatı</th>
+              <th className="whitespace-nowrap px-2 py-2.5 text-right">Nakit</th>
+              <th className="whitespace-nowrap px-2 py-2.5 text-right">Kart</th>
+              <th className="whitespace-nowrap px-2.5 py-2.5 text-right text-[#171717] dark:text-white">
+                Toplam
+              </th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#EFEFEF] dark:divide-[#242424]">
+            {rows.map((s) => {
+              const lens = parseSaleLens(s);
+              return (
+                <tr
+                  key={s.id}
+                  className={`hover:bg-[#FAFAFA] dark:hover:bg-[#202020] ${
+                    s.status === "CANCELLED" ? "opacity-50 line-through" : ""
+                  }`}
+                >
+                  <td className="whitespace-nowrap px-2.5 py-2 font-mono text-[11px] text-[#878787]">
+                    {formatTimeOnly(s.created_at)}
+                  </td>
+                  <td className="px-2 py-2">
+                    <div className="font-medium text-[#171717] dark:text-white">
+                      {s.customer_name}
+                    </div>
+                    <div className="font-mono text-[10px] text-[#878787]">{s.form_no}</div>
+                  </td>
+                  <td className="px-2 py-2 text-[11.5px]">
+                    {lens.name || <span className="text-[#878787]">—</span>}
+                  </td>
+                  <td className="whitespace-nowrap px-2 py-2 text-right font-mono">
+                    {lens.price > 0 ? fmtTL(lens.price) : <span className="text-[#878787]">—</span>}
+                  </td>
+                  <td className="whitespace-nowrap px-2 py-2 text-right font-mono text-[#1f7a4d] dark:text-[#34d399]">
+                    {fmtTL(s.cash_amount)}
+                  </td>
+                  <td className="whitespace-nowrap px-2 py-2 text-right font-mono text-[#C72232] dark:text-[#f25c69]">
+                    {fmtTL(s.card_amount)}
+                  </td>
+                  <td className="whitespace-nowrap px-2.5 py-2 text-right font-mono font-bold text-[#171717] dark:text-white">
+                    {fmtTL(s.total_amount)}
+                  </td>
+                </tr>
+              );
+            })}
+            {rows.length === 0 && (
+              <tr>
+                <td colSpan={7} className="py-10 text-center text-[12px] text-[#878787]">
+                  {formatDayShort(dateVal)} tarihinde {branchName} için satış kaydı yok.
+                </td>
+              </tr>
+            )}
+          </tbody>
+          {rows.length > 0 && (
+            <tfoot className="sticky bottom-0 border-t-2 border-[#171717] bg-white font-bold dark:border-[#444444] dark:bg-[#191919]">
+              <tr>
+                <td colSpan={4} className="px-2.5 py-2 font-mono text-[10px] uppercase">
+                  {formatDayShort(dateVal)} GÜNLÜK TOPLAM
+                </td>
+                <td className="whitespace-nowrap px-2 py-2 text-right font-mono text-[#1f7a4d] dark:text-[#34d399]">
+                  {fmtTL(totals.cash)}
+                </td>
+                <td className="whitespace-nowrap px-2 py-2 text-right font-mono text-[#C72232] dark:text-[#f25c69]">
+                  {fmtTL(totals.card)}
+                </td>
+                <td className="whitespace-nowrap px-2.5 py-2 text-right font-mono text-[#171717] dark:text-white">
+                  {fmtTL(totals.total)}
+                </td>
+              </tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
+    </AtelierSection>
+  );
 
   if (!isAdmin) {
     return (
@@ -301,9 +469,28 @@ export function AtelierExecutivePage({
         </div>
       </div>
 
-      {/* Section 01: Aylık Kasa Toplamı */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+        {renderBranchDailyLedger(
+          "01",
+          "Atakum Şube",
+          atakumDate,
+          setAtakumDate,
+          atakumDailySales,
+          atakumDailyTotals
+        )}
+
+        {renderBranchDailyLedger(
+          "02",
+          "Meydan Şube",
+          meydanDate,
+          setMeydanDate,
+          meydanDailySales,
+          meydanDailyTotals
+        )}
+      </div>
+
       <AtelierSection
-        index="01"
+        index="03"
         title="Aylık Kasa Toplamı"
         meta={selectedMonthLabel}
         action={
@@ -370,7 +557,12 @@ export function AtelierExecutivePage({
               {combinedMonthRows.map((r) => (
                 <tr
                   key={r.sale_date}
-                  className={`transition-colors hover:bg-[#FAFAFA] dark:hover:bg-[#202020] ${
+                  onClick={() => {
+                    setAtakumDate(r.sale_date);
+                    setMeydanDate(r.sale_date);
+                  }}
+                  title="Bu günün Atakum ve Meydan günlük kasa defterini göster"
+                  className={`cursor-pointer transition-colors hover:bg-[#FAFAFA] dark:hover:bg-[#202020] ${
                     r.total === 0 ? "opacity-55" : ""
                   }`}
                 >
@@ -409,9 +601,8 @@ export function AtelierExecutivePage({
         </div>
       </AtelierSection>
 
-      {/* 02 Şube Bazlı Son Satışlar */}
       <AtelierSection
-        index="02"
+        index="04"
         title="Şube Bazlı Son Satışlar"
         meta={`${
           recentSales.filter((s) =>
@@ -514,10 +705,9 @@ export function AtelierExecutivePage({
         </div>
       </AtelierSection>
 
-      {/* Bottom 2-Column Editorial Grid: 03 Stok Durumu + 04 Son Gelen Hastalar */}
       <div className="grid grid-cols-1 gap-7 xl:grid-cols-12">
         <AtelierSection
-          index="03"
+          index="05"
           title="Stok Durumu"
           meta={`${overview?.total_stock_units || 0} adet`}
           className="xl:col-span-7"
@@ -590,7 +780,7 @@ export function AtelierExecutivePage({
         </AtelierSection>
 
         <AtelierSection
-          index="04"
+          index="06"
           title="Son Gelen Hastalar"
           meta={`${overview?.recent_patients.length || 0} kayıt`}
           className="xl:col-span-5"
@@ -652,15 +842,15 @@ export function AtelierBranchLedgerPage({
   isAdmin: boolean;
   branchId: 1 | 2;
 }) {
-  const now = useMemo(() => new Date(), []);
-  const todayIso = useMemo(() => now.toISOString().slice(0, 10), [now]);
+  const todayIso = useMemo(() => getIstanbulTodayIso(), []);
+  const currentYm = useMemo(() => getIstanbulYearMonth(), []);
 
   const isAtakum = branchId === 1;
   const branchName = isAtakum ? "Atakum Şube" : "Meydan Şube";
 
   const [targetDate, setTargetDate] = useState(todayIso);
-  const [selectedYear, setSelectedYear] = useState(() => now.getFullYear());
-  const [selectedMonth, setSelectedMonth] = useState(() => now.getMonth() + 1);
+  const [selectedYear, setSelectedYear] = useState(() => currentYm.year);
+  const [selectedMonth, setSelectedMonth] = useState(() => currentYm.month);
   const [dayFilter, setDayFilter] = useState<"last3" | "last7" | "all">("last3");
 
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
@@ -668,12 +858,13 @@ export function AtelierBranchLedgerPage({
   const [dailySales, setDailySales] = useState<SalesForm[]>([]);
   const [monthly, setMonthly] = useState<MonthlyCashLedger | null>(null);
   const [overview, setOverview] = useState<ExecutiveOverview | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const selectedMonthKey = `${selectedYear}-${String(selectedMonth).padStart(2, "0")}`;
   const selectedMonthLabel = `${MONTHS_TR[selectedMonth - 1]} ${selectedYear}`;
   const isCurrentMonth =
-    selectedYear === now.getFullYear() && selectedMonth === now.getMonth() + 1;
+    selectedYear === currentYm.year && selectedMonth === currentYm.month;
 
   const shiftMonth = (delta: number) => {
     const dt = new Date(selectedYear, selectedMonth - 1 + delta, 1);
@@ -684,19 +875,22 @@ export function AtelierBranchLedgerPage({
   const load = useCallback(async () => {
     if (!isAdmin) return;
     setLoading(true);
+    setError(null);
     try {
       const [s, d, ds, m, ov] = await Promise.all([
         api.getDashboardSummary(token, branchId),
         api.getDailyBrandLedger(token, targetDate, branchId),
         api.listSales(token, { saleDate: targetDate, branchId, limit: 200 }).catch(() => [] as SalesForm[]),
         api.getMonthlyCashLedger(token, { year: selectedYear, month: selectedMonth, branchId }),
-        api.getExecutiveOverview(token, branchId),
+        api.getExecutiveOverview(token, branchId).catch(() => null),
       ]);
       setSummary(s);
       setDaily(d);
       setDailySales(ds);
       setMonthly(m);
       setOverview(ov);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Kasa verileri yüklenemedi.");
     } finally {
       setLoading(false);
     }
@@ -761,7 +955,11 @@ export function AtelierBranchLedgerPage({
 
   return (
     <div className="space-y-7">
-      {/* Branch-Only Hairline Metric Strip */}
+      {error && (
+        <div className="border-l-2 border-[#C72232] bg-[#FDF7F7] px-4 py-3 text-[13px] font-medium text-[#7D1823]">
+          {error}
+        </div>
+      )}
       <div className="grid grid-cols-1 border border-[#E6E6E6] bg-white sm:grid-cols-2 xl:grid-cols-4 dark:border-[#2A2A2A] dark:bg-[#191919]">
         <div
           className={`border-t-2 border-b border-[#E6E6E6] p-5 sm:border-r xl:border-b-0 dark:border-[#2A2A2A] ${
@@ -1133,6 +1331,7 @@ export function AtelierBranchLedgerPage({
                   <th className="px-5 py-2.5 text-left">Marka</th>
                   <th className="px-3 py-2.5 text-right">Güneş</th>
                   <th className="px-3 py-2.5 text-right">Optik</th>
+                  <th className="px-3 py-2.5 text-right">Diğer</th>
                   <th className="px-5 py-2.5 text-right">Toplam</th>
                 </tr>
               </thead>
@@ -1142,12 +1341,13 @@ export function AtelierBranchLedgerPage({
                     <td className="px-5 py-2.5 font-medium">{b.brand_name}</td>
                     <td className="px-3 py-2.5 text-right font-mono">{b.sunglasses_units}</td>
                     <td className="px-3 py-2.5 text-right font-mono">{b.optical_units}</td>
+                    <td className="px-3 py-2.5 text-right font-mono">{b.other_units}</td>
                     <td className="px-5 py-2.5 text-right font-mono font-bold">{b.total_units}</td>
                   </tr>
                 ))}
                 {!overview?.brand_stock?.length && (
                   <tr>
-                    <td colSpan={4} className="py-8 text-center text-[#878787]">
+                    <td colSpan={5} className="py-8 text-center text-[#878787]">
                       Bu şubede stok kaydı yok.
                     </td>
                   </tr>

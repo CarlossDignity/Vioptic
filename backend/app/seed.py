@@ -1,15 +1,35 @@
 # Created by Vioniqa
 import asyncio
+import secrets
 from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit import model_to_dict, record_audit_log
+from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.security import hash_password
 from app.models.enums import AuditAction, RoundingRule, UserRole
 from app.models.models import Branch, Brand, Supplier, SupplierBrand, User
+
+
+def _resolve_seed_password(env_value: str, env_name: str, username: str) -> str:
+    candidate = (env_value or "").strip()
+    if candidate:
+        if not settings.is_development and len(candidate) < 8:
+            raise RuntimeError(
+                f"GÜVENLİK HATASI: {env_name} en az 8 karakter olmalıdır."
+            )
+        return candidate
+    if not settings.is_development:
+        raise RuntimeError(
+            f"GÜVENLİK HATASI: Canlı/staging seed için {env_name} ortam değişkeni zorunludur."
+        )
+    generated = secrets.token_urlsafe(12)
+    print(f"[Renk Optik Seed] Geçici geliştirme parolası ({username}): {generated}")
+    return generated
+
 
 async def seed_database(session: AsyncSession) -> dict[str, int]:
     created_counts = {
@@ -40,7 +60,8 @@ async def seed_database(session: AsyncSession) -> dict[str, int]:
             "username": "Yigit",
             "email": "yigit@renkoptik.com",
             "full_name": "Yiğit",
-            "password": "Yka1!.",
+            "password_env": settings.SEED_ADMIN_PASSWORD,
+            "password_env_name": "SEED_ADMIN_PASSWORD",
             "role": UserRole.ADMIN,
             "branch_code": "ATAKUM",
             "allowed_branch_codes": ["ATAKUM", "MEYDAN"],
@@ -49,7 +70,8 @@ async def seed_database(session: AsyncSession) -> dict[str, int]:
             "username": "Atakum",
             "email": "atakum@renkoptik.com",
             "full_name": "Atakum Şube",
-            "password": "Rott2026!",
+            "password_env": settings.SEED_STAFF_PASSWORD,
+            "password_env_name": "SEED_STAFF_PASSWORD",
             "role": UserRole.STAFF,
             "branch_code": "ATAKUM",
             "allowed_branch_codes": ["ATAKUM"],
@@ -58,7 +80,8 @@ async def seed_database(session: AsyncSession) -> dict[str, int]:
             "username": "Meydan",
             "email": "meydan@renkoptik.com",
             "full_name": "Meydan Şube",
-            "password": "Rott2026!",
+            "password_env": settings.SEED_STAFF_PASSWORD,
+            "password_env_name": "SEED_STAFF_PASSWORD",
             "role": UserRole.STAFF,
             "branch_code": "MEYDAN",
             "allowed_branch_codes": ["MEYDAN"],
@@ -67,7 +90,8 @@ async def seed_database(session: AsyncSession) -> dict[str, int]:
             "username": "Melek",
             "email": "melek@renkoptik.com",
             "full_name": "Melek",
-            "password": "Mtt2026!.",
+            "password_env": settings.SEED_MELEK_PASSWORD,
+            "password_env_name": "SEED_MELEK_PASSWORD",
             "role": UserRole.STAFF,
             "branch_code": "ATAKUM",
             "allowed_branch_codes": ["ATAKUM", "MEYDAN"],
@@ -81,11 +105,16 @@ async def seed_database(session: AsyncSession) -> dict[str, int]:
         target_branch = branch_map[u_data["branch_code"]]
         allowed_ids = [branch_map[c].id for c in u_data["allowed_branch_codes"]]
         if user is None:
+            raw_pwd = _resolve_seed_password(
+                u_data["password_env"],
+                u_data["password_env_name"],
+                u_data["username"],
+            )
             user = User(
                 username=u_data["username"],
                 email=u_data["email"],
                 full_name=u_data["full_name"],
-                hashed_password=hash_password(u_data["password"]),
+                hashed_password=hash_password(raw_pwd),
                 role=u_data["role"],
                 branch_id=target_branch.id,
                 allowed_branch_ids=allowed_ids,

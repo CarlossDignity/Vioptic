@@ -7,6 +7,7 @@ from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core.database import get_db
 from app.core.security import InvalidTokenError, decode_access_token
@@ -21,6 +22,7 @@ DBSession = Annotated[AsyncSession, Depends(get_db)]
 DEFAULT_ADMIN_PERMISSIONS: dict[str, dict[str, bool]] = {
     "executive_summary": {"view": True},
     "cash_ledger": {"view": True},
+    "daily_ledger": {"view": True},
     "pos": {"view": True, "create": True, "edit": True, "cancel": True},
     "patients": {"view": True, "edit": True},
     "invoices": {"view": True, "import": True, "approve": True},
@@ -33,6 +35,7 @@ DEFAULT_ADMIN_PERMISSIONS: dict[str, dict[str, bool]] = {
 DEFAULT_STAFF_PERMISSIONS: dict[str, dict[str, bool]] = {
     "executive_summary": {"view": False},
     "cash_ledger": {"view": True},
+    "daily_ledger": {"view": True},
     "pos": {"view": True, "create": True, "edit": True, "cancel": True},
     "patients": {"view": True, "edit": True},
     "invoices": {"view": True, "import": True, "approve": False},
@@ -57,6 +60,7 @@ def resolve_user_permissions(user: User) -> dict[str, dict[str, bool]]:
     return merged
 
 def resolve_user_allowed_branch_ids(user: User, active_branch_ids: list[int] | None = None) -> list[int]:
+    active_set = set(active_branch_ids) if active_branch_ids is not None else None
     if user.role == UserRole.ADMIN:
         if active_branch_ids:
             return sorted(set(active_branch_ids))
@@ -64,8 +68,14 @@ def resolve_user_allowed_branch_ids(user: User, active_branch_ids: list[int] | N
     raw = user.allowed_branch_ids
     if isinstance(raw, list) and len(raw) > 0:
         cleaned = sorted({int(x) for x in raw if isinstance(x, int) or str(x).isdigit()})
+        if active_set is not None:
+            cleaned = [bid for bid in cleaned if bid in active_set]
         if cleaned:
             return cleaned
+    if active_set is not None:
+        if user.branch_id in active_set:
+            return [user.branch_id]
+        return sorted(active_set)[:1]
     return [user.branch_id]
 
 async def get_current_user(
@@ -86,6 +96,7 @@ async def get_current_user(
             raise credentials_exception
         user_id = int(sub)
         token_branch_id = payload.get("branch_id")
+        token_version = int(payload.get("tv", 1))
     except (InvalidTokenError, ValueError, TypeError):
         raise credentials_exception
 
@@ -95,18 +106,26 @@ async def get_current_user(
     user = result.scalar_one_or_none()
     if user is None or not user.is_active:
         raise credentials_exception
+    if token_version != int(user.token_version or 1):
+        raise credentials_exception
 
     active_ids = list(
         (await db.execute(select(Branch.id).where(Branch.is_active.is_(True)).order_by(Branch.id.asc()))).scalars().all()
     )
     allowed = resolve_user_allowed_branch_ids(user, active_ids)
-    if isinstance(token_branch_id, int) and token_branch_id in allowed and token_branch_id != user.branch_id:
-        branch_obj = (
-            await db.execute(select(Branch).where(Branch.id == token_branch_id))
-        ).scalar_one_or_none()
-        if branch_obj is not None:
-            user.branch_id = branch_obj.id
-            user.branch = branch_obj
+    if token_branch_id is not None:
+        if not isinstance(token_branch_id, int) or token_branch_id not in allowed:
+            raise credentials_exception
+        if token_branch_id != user.branch_id:
+            branch_obj = (
+                await db.execute(
+                    select(Branch).where(Branch.id == token_branch_id, Branch.is_active.is_(True))
+                )
+            ).scalar_one_or_none()
+            if branch_obj is None:
+                raise credentials_exception
+            set_committed_value(user, "branch_id", branch_obj.id)
+            set_committed_value(user, "branch", branch_obj)
 
     return user
 

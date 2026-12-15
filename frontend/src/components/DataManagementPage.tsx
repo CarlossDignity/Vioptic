@@ -121,7 +121,12 @@ export function DataManagementPage({ token }: { token: string }) {
     try {
       const data = await api.getAdminDataCounts(token);
       setCounts(data);
-    } catch {}
+    } catch (err) {
+      setNotice({
+        type: "danger",
+        text: err instanceof Error ? err.message : "Kayıt sayıları yüklenemedi.",
+      });
+    }
   }, [token]);
 
   useEffect(() => {

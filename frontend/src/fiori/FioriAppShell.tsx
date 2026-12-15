@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import "./ui5-setup";
 import { applyFioriTheme } from "./ui5-setup";
 import { FioriBranchLedgerPage, FioriExecutiveSummaryPage } from "./FioriDashboardPages";
+import { DataManagementPage } from "../components/DataManagementPage";
+import { MarketplacesPage } from "../components/MarketplacesPage";
 import { OpticalPosForm } from "../components/OpticalPosForm";
 import { PatientsPage } from "../components/PatientsPage";
 import { ThemesPage } from "../components/ThemesPage";
@@ -11,6 +13,7 @@ import { InvoicesPage } from "../pages/InvoicesPage";
 import { ProductsPage } from "../pages/ProductsPage";
 import { SuppliersBrandsPage } from "../pages/SuppliersBrandsPage";
 import type { AuditLogItem, Branch, User, UserRole } from "../types/erp";
+import { canAction, canViewTab } from "../utils/permissions";
 
 export type FioriActiveTab =
   | "executive_summary"
@@ -315,6 +318,12 @@ export function FioriAppShell(props: FioriAppShellProps) {
             selected={activeTab === "pos" || undefined}
           />
           <ui5-side-navigation-item
+            text="Günlük Kasa Defteri"
+            icon="money-bills"
+            data-key="daily_ledger"
+            selected={activeTab === "daily_ledger" || undefined}
+          />
+          <ui5-side-navigation-item
             text="Hasta Takibi"
             icon="customer"
             data-key="patients"
@@ -353,13 +362,29 @@ export function FioriAppShell(props: FioriAppShellProps) {
             selected={activeTab === "users" || undefined}
           />
           {isAdmin && (
-            <ui5-side-navigation-item
-              slot="fixedItems"
-              text="Temalar"
-              icon="palette"
-              data-key="themes"
-              selected={activeTab === "themes" || undefined}
-            />
+            <>
+              <ui5-side-navigation-item
+                slot="fixedItems"
+                text="Pazaryerleri"
+                icon="world"
+                data-key="marketplaces"
+                selected={activeTab === "marketplaces" || undefined}
+              />
+              <ui5-side-navigation-item
+                slot="fixedItems"
+                text="Temalar"
+                icon="palette"
+                data-key="themes"
+                selected={activeTab === "themes" || undefined}
+              />
+              <ui5-side-navigation-item
+                slot="fixedItems"
+                text="Veriler"
+                icon="database"
+                data-key="data_admin"
+                selected={activeTab === "data_admin" || undefined}
+              />
+            </>
           )}
         </ui5-side-navigation>
 
@@ -383,20 +408,68 @@ export function FioriAppShell(props: FioriAppShellProps) {
 
           <div className="mx-auto max-w-[1320px] p-5 lg:p-6">
             {activeTab === "executive_summary" && (
-              <FioriExecutiveSummaryPage token={token} isAdmin={isAdmin} />
+              <FioriExecutiveSummaryPage token={token} isAdmin={canViewTab(user, "executive_summary")} />
             )}
             {activeTab === "dashboard_atakum" && (
-              <FioriBranchLedgerPage token={token} isAdmin={isAdmin} branchId={1} />
+              <FioriBranchLedgerPage token={token} isAdmin={canViewTab(user, "dashboard_atakum")} branchId={1} />
             )}
             {activeTab === "dashboard_meydan" && (
-              <FioriBranchLedgerPage token={token} isAdmin={isAdmin} branchId={2} />
+              <FioriBranchLedgerPage token={token} isAdmin={canViewTab(user, "dashboard_meydan")} branchId={2} />
             )}
-            {activeTab === "pos" && <OpticalPosForm key={`pos-${user.branch_id}`} skin="apple" token={token} />}
-            {activeTab === "patients" && <PatientsPage key={`pt-${user.branch_id}`} skin="apple" token={token} />}
-            {activeTab === "invoices" && <InvoicesPage key={`inv-${user.branch_id}`} token={token} />}
-            {activeTab === "products" && <ProductsPage key={`prd-${user.branch_id}`} token={token} />}
+            {activeTab === "pos" && (
+              <OpticalPosForm
+                key={`pos-${user.branch_id}`}
+                skin="apple"
+                token={token}
+                mode="form"
+                canCreate={canAction(user, "pos", "create")}
+                canEdit={canAction(user, "pos", "edit")}
+                canCancel={canAction(user, "pos", "cancel")}
+              />
+            )}
+            {activeTab === "daily_ledger" && (
+              <OpticalPosForm
+                key={`dl-${user.branch_id}`}
+                skin="apple"
+                token={token}
+                mode="history"
+                canCreate={canAction(user, "pos", "create")}
+                canEdit={canAction(user, "pos", "edit")}
+                canCancel={canAction(user, "pos", "cancel")}
+              />
+            )}
+            {activeTab === "patients" && (
+              <PatientsPage
+                key={`pt-${user.branch_id}`}
+                skin="apple"
+                token={token}
+                canEdit={canAction(user, "patients", "edit")}
+              />
+            )}
+            {activeTab === "invoices" && (
+              <InvoicesPage
+                key={`inv-${user.branch_id}`}
+                token={token}
+                isAdmin={isAdmin}
+                canImport={canAction(user, "invoices", "import")}
+                canApprove={canAction(user, "invoices", "approve")}
+              />
+            )}
+            {activeTab === "products" && (
+              <ProductsPage
+                key={`prd-${user.branch_id}`}
+                token={token}
+                isAdmin={isAdmin}
+                canEdit={canAction(user, "products", "edit")}
+              />
+            )}
             {activeTab === "suppliers_brands" && (
-              <SuppliersBrandsPage token={token} isAdmin={isAdmin} />
+              <SuppliersBrandsPage
+                token={token}
+                isAdmin={canAction(user, "suppliers_brands", "manage")}
+                canEdit={canAction(user, "suppliers_brands", "edit")}
+                canDelete={isAdmin}
+              />
             )}
             {activeTab === "themes" && isAdmin && (
               <ThemesPage
@@ -405,6 +478,10 @@ export function FioriAppShell(props: FioriAppShellProps) {
                 dark={dark}
                 setTheme={setTheme}
               />
+            )}
+            {activeTab === "data_admin" && isAdmin && <DataManagementPage token={token} />}
+            {activeTab === "marketplaces" && isAdmin && (
+              <MarketplacesPage token={token} branches={branches} />
             )}
 
             {/* Denetim Kayıtları (Native Fiori Card) */}

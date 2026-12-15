@@ -153,6 +153,7 @@ export function AtelierAppShell(props: AtelierAppShellProps) {
     setTheme,
     onSwitchDesign,
     onSwitchBranch,
+    branchSwitchBusy,
     onLogout,
     auditLogs,
     auditFilter,
@@ -538,6 +539,39 @@ export function AtelierAppShell(props: AtelierAppShellProps) {
               {TAB_TITLES[activeTab]}
             </h1>
           </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {canSwitchBranch ? (
+              <div className="inline-flex items-center border border-[#E0E0E0] bg-[#FAFAFA] p-0.5 dark:border-[#2E2E2E] dark:bg-[#191919]">
+                {branches
+                  .filter((b) => allowedIds.includes(b.id))
+                  .map((b) => {
+                    const active = b.id === user.branch_id;
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        disabled={branchSwitchBusy}
+                        onClick={() => void onSwitchBranch(b.id)}
+                        className={`cursor-pointer px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                          active
+                            ? b.id === 1
+                              ? "bg-[#C72232] text-white"
+                              : "bg-[#171717] text-white dark:bg-[#F5F5F5] dark:text-[#171717]"
+                            : "text-[#737373] hover:text-[#171717] dark:text-[#A3A3A3] dark:hover:text-white"
+                        }`}
+                      >
+                        {b.name.replace(" Şube", "")}
+                      </button>
+                    );
+                  })}
+              </div>
+            ) : (
+              <span className="border border-[#E6E6E6] bg-[#FAFAFA] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#525252] dark:border-[#2E2E2E] dark:bg-[#191919] dark:text-[#CCCCCC]">
+                {userBranchLabel}
+              </span>
+            )}
+          </div>
         </header>
 
         {/* Main Content Canvas */}
@@ -552,16 +586,47 @@ export function AtelierAppShell(props: AtelierAppShellProps) {
             {activeTab === "dashboard_meydan" && (
               <AtelierBranchLedgerPage token={token} isAdmin={canSeeMeydan} branchId={2} />
             )}
-            {activeTab === "pos" && <OpticalPosForm skin="apple" token={token} mode="form" />}
-            {activeTab === "daily_ledger" && (
-              <OpticalPosForm skin="apple" token={token} mode="history" />
+            {activeTab === "pos" && (
+              <OpticalPosForm
+                skin="apple"
+                token={token}
+                mode="form"
+                canCreate={canAction(user, "pos", "create")}
+                canEdit={canAction(user, "pos", "edit")}
+                canCancel={canAction(user, "pos", "cancel")}
+              />
             )}
-            {activeTab === "patients" && <PatientsPage skin="apple" token={token} />}
+            {activeTab === "daily_ledger" && (
+              <OpticalPosForm
+                skin="apple"
+                token={token}
+                mode="history"
+                canCreate={canAction(user, "pos", "create")}
+                canEdit={canAction(user, "pos", "edit")}
+                canCancel={canAction(user, "pos", "cancel")}
+              />
+            )}
+            {activeTab === "patients" && (
+              <PatientsPage
+                skin="apple"
+                token={token}
+                canEdit={canAction(user, "patients", "edit")}
+              />
+            )}
             {activeTab === "invoices" && (
-              <InvoicesPage token={token} isAdmin={user.role === "ADMIN"} />
+              <InvoicesPage
+                token={token}
+                isAdmin={user.role === "ADMIN"}
+                canImport={canAction(user, "invoices", "import")}
+                canApprove={canAction(user, "invoices", "approve")}
+              />
             )}
             {activeTab === "products" && (
-              <ProductsPage token={token} isAdmin={user.role === "ADMIN"} />
+              <ProductsPage
+                token={token}
+                isAdmin={user.role === "ADMIN"}
+                canEdit={canAction(user, "products", "edit")}
+              />
             )}
             {activeTab === "suppliers_brands" && (
               <SuppliersBrandsPage
@@ -678,6 +743,8 @@ export function AtelierAppShell(props: AtelierAppShellProps) {
                         token={token}
                         usersList={usersList}
                         branches={branches}
+                        canManage={canAction(user, "users", "manage")}
+                        isAdmin={user.role === "ADMIN"}
                         onToggleUserBranch={onToggleUserBranch}
                         onUserUpdated={(updated) => onUserUpdated?.(updated)}
                       />
@@ -731,7 +798,8 @@ export function AtelierAppShell(props: AtelierAppShellProps) {
                 type="password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="••••••"
+                placeholder="En az 8 karakter"
+                minLength={8}
                 required
                 className="mt-1.5 h-9.5 w-full rounded-[4px] border border-[#DCDCDC] bg-white px-3 text-[13.5px] focus:border-[#171717] focus:outline-none dark:border-[#333333] dark:bg-[#1E1E1E]"
               />
@@ -755,7 +823,7 @@ export function AtelierAppShell(props: AtelierAppShellProps) {
               Rol
             </label>
             <div className="mt-1.5 grid grid-cols-2 border border-[#DCDCDC] dark:border-[#333333]">
-              {(["STAFF", "ADMIN"] as const).map((r) => (
+              {(user.role === "ADMIN" ? (["STAFF", "ADMIN"] as const) : (["STAFF"] as const)).map((r) => (
                 <button
                   key={r}
                   type="button"

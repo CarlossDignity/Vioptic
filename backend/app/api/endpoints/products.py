@@ -1,16 +1,16 @@
 # Created by Vioniqa
 from decimal import Decimal
-from typing import Optional
+from typing import Annotated, Optional
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import selectinload
 
 from app.core.audit import model_to_dict, record_audit_log
 from app.core.config import settings
-from app.core.deps import AdminUser, DBSession, StaffOrAdminUser
+from app.core.deps import AdminUser, DBSession, require_any_permission, require_permission
 from app.models.enums import AuditAction, BarcodeType
-from app.models.models import Brand, Product, PurchaseInvoiceItem, SalesFormItem, Supplier
+from app.models.models import Brand, Product, PurchaseInvoiceItem, SalesFormItem, Supplier, User
 from app.schemas.product import (
     BarcodeLabelResponse,
     PriceOverrideRequest,
@@ -21,6 +21,12 @@ from app.schemas.product import (
 )
 from app.services.barcode import generate_barcode, generate_optical_label_zpl
 from app.services.pricing import calculate_suggested_sale_price, round_money
+
+ProductViewer = Annotated[
+    User,
+    Depends(require_any_permission(("products", "view"), ("pos", "view"))),
+]
+ProductEditor = Annotated[User, Depends(require_permission("products", "edit"))]
 
 router = APIRouter(prefix="/products", tags=["Products & Barcodes"])
 
@@ -94,13 +100,19 @@ async def _create_single_product(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Seçilen tedarikçi bulunamadı.")
 
     if payload.custom_sku:
+        clean_sku = payload.custom_sku.strip()
         dup_sku = (
-            await db.execute(select(Product.id).where(Product.custom_sku == payload.custom_sku.strip()))
-        ).scalar_one_or_none()
+            await db.execute(
+                select(Product.id).where(
+                    Product.branch_id == user.branch_id,
+                    Product.custom_sku == clean_sku,
+                )
+            )
+        ).scalars().first()
         if dup_sku is not None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"İç ürün kodu (SKU) '{payload.custom_sku}' zaten mevcut.",
+                detail=f"İç ürün kodu (SKU) '{clean_sku}' bu şubede zaten mevcut.",
             )
 
     barcode = await _ensure_unique_barcode(db, payload.barcode, payload.barcode_type, brand.short_code)
@@ -172,12 +184,12 @@ async def _create_single_product(
 
 @router.get("", response_model=list[ProductRead])
 async def list_products(
-    user: StaffOrAdminUser,
+    user: ProductViewer,
     db: DBSession,
     search: Optional[str] = Query(default=None, description="Barkod, SKU, model veya ürün adı ara"),
     brand_id: Optional[int] = Query(default=None),
     in_stock_only: bool = Query(default=False),
-    limit: int = Query(default=100, ge=1, le=500),
+    limit: int = Query(default=100, ge=1, le=1000),
 ) -> list[ProductRead]:
     stmt = (
         select(Product)
@@ -209,7 +221,7 @@ async def list_products(
 @router.get("/by-barcode/{barcode}", response_model=ProductRead)
 async def get_product_by_barcode(
     barcode: str,
-    user: StaffOrAdminUser,
+    user: ProductViewer,
     db: DBSession,
 ) -> ProductRead:
     code = barcode.strip()
@@ -224,8 +236,9 @@ async def get_product_by_barcode(
             Product.branch_id == user.branch_id,
             or_(Product.barcode == code, Product.custom_sku == code),
         )
+        .order_by(Product.id.asc())
     )
-    product = (await db.execute(stmt)).scalar_one_or_none()
+    product = (await db.execute(stmt)).scalars().first()
     if product is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -236,7 +249,7 @@ async def get_product_by_barcode(
 @router.post("", response_model=ProductRead, status_code=status.HTTP_201_CREATED)
 async def create_product(
     payload: ProductCreate,
-    user: StaffOrAdminUser,
+    user: ProductEditor,
     db: DBSession,
 ) -> ProductRead:
     product = await _create_single_product(db, payload, user)
@@ -257,7 +270,7 @@ async def create_product(
 @router.post("/bulk", response_model=list[ProductRead], status_code=status.HTTP_201_CREATED)
 async def bulk_create_products(
     payload: ProductBulkCreateRequest,
-    user: StaffOrAdminUser,
+    user: ProductEditor,
     db: DBSession,
 ) -> list[ProductRead]:
     created_ids: list[int] = []
@@ -284,7 +297,7 @@ async def bulk_create_products(
 async def update_product(
     product_id: int,
     payload: ProductUpdate,
-    user: StaffOrAdminUser,
+    user: ProductEditor,
     db: DBSession,
 ) -> ProductRead:
     product = (
@@ -308,6 +321,50 @@ async def update_product(
 
     old_snapshot = model_to_dict(product)
     update_data = payload.model_dump(exclude_unset=True)
+    non_null_fields = {
+        "brand_id",
+        "category",
+        "model_code",
+        "net_cost_price",
+        "vat_rate",
+        "sale_price",
+        "stock_quantity",
+        "is_manual_price",
+        "is_active",
+    }
+    for nf in non_null_fields:
+        if nf in update_data and update_data[nf] is None:
+            update_data.pop(nf)
+
+    if "brand_id" in update_data:
+        b_ok = (await db.execute(select(Brand.id).where(Brand.id == update_data["brand_id"]))).scalar_one_or_none()
+        if b_ok is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Seçilen marka bulunamadı.")
+    if "supplier_id" in update_data and update_data["supplier_id"] is not None:
+        s_ok = (await db.execute(select(Supplier.id).where(Supplier.id == update_data["supplier_id"]))).scalar_one_or_none()
+        if s_ok is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Seçilen tedarikçi bulunamadı.")
+    if "custom_sku" in update_data:
+        clean_sku = update_data["custom_sku"].strip() if isinstance(update_data["custom_sku"], str) else None
+        update_data["custom_sku"] = clean_sku or None
+        if update_data["custom_sku"]:
+            dup_sku = (
+                await db.execute(
+                    select(Product.id).where(
+                        Product.branch_id == product.branch_id,
+                        Product.custom_sku == update_data["custom_sku"],
+                        Product.id != product.id,
+                    )
+                )
+            ).scalars().first()
+            if dup_sku is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"İç ürün kodu (SKU) '{update_data['custom_sku']}' bu şubede zaten mevcut.",
+                )
+    if "model_code" in update_data:
+        update_data["model_code"] = str(update_data["model_code"]).strip().upper()
+
     price_changed = (
         "sale_price" in update_data
         and update_data["sale_price"] is not None
@@ -350,7 +407,7 @@ async def update_product(
 async def override_product_price(
     product_id: int,
     payload: PriceOverrideRequest,
-    user: StaffOrAdminUser,
+    user: ProductEditor,
     db: DBSession,
 ) -> ProductRead:
     product = (
@@ -413,7 +470,7 @@ async def override_product_price(
 @router.get("/{product_id}/label", response_model=BarcodeLabelResponse)
 async def get_product_barcode_label(
     product_id: int,
-    user: StaffOrAdminUser,
+    user: ProductViewer,
     db: DBSession,
     label_size: str = Query(default="70x10", pattern="^(70x10|80x12)$"),
 ) -> BarcodeLabelResponse:

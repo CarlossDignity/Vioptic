@@ -1,5 +1,5 @@
 /* Created by Vioniqa */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Barcode,
@@ -37,7 +37,16 @@ function fmtTL(val: string | number) {
   return Number(val || 0).toLocaleString("tr-TR", { minimumFractionDigits: 2 }) + " TL";
 }
 
-export function ProductsPage({ token, isAdmin = false }: { token: string; isAdmin?: boolean }) {
+export function ProductsPage({
+  token,
+  isAdmin = false,
+  canEdit,
+}: {
+  token: string;
+  isAdmin?: boolean;
+  canEdit?: boolean;
+}) {
+  const allowEdit = canEdit ?? isAdmin;
   const [products, setProducts] = useState<Product[]>([]);
   const [brands, setBrands] = useState<Brand[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
@@ -65,22 +74,41 @@ export function ProductsPage({ token, isAdmin = false }: { token: string; isAdmi
   const [overrideBusy, setOverrideBusy] = useState(false);
 
   const [msg, setMsg] = useState<{ status: "success" | "danger"; text: string } | null>(null);
+  const loadSeqRef = useRef(0);
 
-  const load = useCallback(async () => {
-    const [p, b, s] = await Promise.all([
-      api.listProducts(token, search || undefined),
-      api.listBrands(token),
-      api.listSuppliers(token),
-    ]);
-    setProducts(p);
-    setBrands(b);
-    setSuppliers(s);
-    if (!brandId && b.length > 0) setBrandId(b[0].id);
-  }, [token, search, brandId]);
+  const load = useCallback(
+    async (queryOverride?: string) => {
+      const seq = ++loadSeqRef.current;
+      const q = (queryOverride !== undefined ? queryOverride : search).trim() || undefined;
+      try {
+        const [p, b, s] = await Promise.all([
+          api.listProducts(token, q),
+          api.listBrands(token),
+          api.listSuppliers(token),
+        ]);
+        if (seq !== loadSeqRef.current) return;
+        setProducts(p);
+        setBrands(b);
+        setSuppliers(s);
+        setBrandId((cur) => (cur && b.some((x) => x.id === cur) ? cur : b[0]?.id ?? 0));
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return;
+        setMsg({
+          status: "danger",
+          text: err instanceof Error ? err.message : "Ürün listesi yüklenemedi.",
+        });
+      }
+    },
+    [token, search]
+  );
 
   useEffect(() => {
-    load();
-  }, [load]);
+    const delay = search.trim() ? 250 : 0;
+    const timer = window.setTimeout(() => {
+      void load(search);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [token, search, load]);
 
   const handleManualCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -151,9 +179,16 @@ export function ProductsPage({ token, isAdmin = false }: { token: string; isAdmi
   };
 
   const openLabel = async (prodId: number, size: "70x10" | "80x12" = labelSize) => {
-    const lbl = await api.getBarcodeLabel(token, prodId, size);
-    setCopiedZpl(false);
-    setActiveLabel(lbl);
+    try {
+      const lbl = await api.getBarcodeLabel(token, prodId, size);
+      setCopiedZpl(false);
+      setActiveLabel(lbl);
+    } catch (err) {
+      setMsg({
+        status: "danger",
+        text: err instanceof Error ? err.message : "Barkod etiketi yüklenemedi.",
+      });
+    }
   };
 
   const copyZpl = async () => {
@@ -252,9 +287,11 @@ export function ProductsPage({ token, isAdmin = false }: { token: string; isAdmi
                   { value: "LOW", label: "Kritik" },
                 ]}
               />
-              <AppleButton variant="filled" size="sm" onClick={() => setCreateOpen(true)}>
-                <Plus className="h-3.5 w-3.5" /> Yeni Ürün
-              </AppleButton>
+              {allowEdit && (
+                <AppleButton variant="filled" size="sm" onClick={() => setCreateOpen(true)}>
+                  <Plus className="h-3.5 w-3.5" /> Yeni Ürün
+                </AppleButton>
+              )}
             </div>
           }
         />
@@ -387,16 +424,18 @@ export function ProductsPage({ token, isAdmin = false }: { token: string; isAdmi
                         </td>
                         <td className="py-3 text-right">
                           <div className="flex justify-end gap-1.5">
-                            <AppleButton
-                              size="xs"
-                              variant="gray"
-                              onClick={() => {
-                                setOverrideTarget(p);
-                                setOverridePriceVal(String(p.sale_price));
-                              }}
-                            >
-                              <Edit3 className="h-3.5 w-3.5" /> Fiyat
-                            </AppleButton>
+                            {allowEdit && (
+                              <AppleButton
+                                size="xs"
+                                variant="gray"
+                                onClick={() => {
+                                  setOverrideTarget(p);
+                                  setOverridePriceVal(String(p.sale_price));
+                                }}
+                              >
+                                <Edit3 className="h-3.5 w-3.5" /> Fiyat
+                              </AppleButton>
+                            )}
                             <AppleButton
                               size="xs"
                               variant="tinted"
@@ -485,6 +524,8 @@ export function ProductsPage({ token, isAdmin = false }: { token: string; isAdmi
             <AppleFormField label="Net Alış (TL)" required>
               <AppleInput
                 type="number"
+                step="0.01"
+                min="0"
                 value={netCost}
                 onChange={(e) => setNetCost(e.target.value)}
                 className="font-mono tabular-nums"
@@ -494,6 +535,8 @@ export function ProductsPage({ token, isAdmin = false }: { token: string; isAdmi
             <AppleFormField label="Stok Adedi" required>
               <AppleInput
                 type="number"
+                min="0"
+                step="1"
                 value={stockQty}
                 onChange={(e) => setStockQty(e.target.value)}
                 className="font-mono tabular-nums"
@@ -602,7 +645,8 @@ export function ProductsPage({ token, isAdmin = false }: { token: string; isAdmi
         <AppleFormField label="Yeni Satış Fiyatı (TL)" required>
           <AppleInput
             type="number"
-            step="10"
+            step="0.01"
+            min="0"
             value={overridePriceVal}
             onChange={(e) => setOverridePriceVal(e.target.value)}
             className="font-mono tabular-nums"

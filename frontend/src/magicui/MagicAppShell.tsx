@@ -3,7 +3,9 @@ import {
   Barcode,
   BookOpenCheck,
   Building2,
+  Database,
   FileCode2,
+  Globe,
   LayoutDashboard,
   LogOut,
   Moon,
@@ -19,6 +21,8 @@ import {
 } from "lucide-react";
 
 import { BrandLogo } from "../components/AppleUI";
+import { DataManagementPage } from "../components/DataManagementPage";
+import { MarketplacesPage } from "../components/MarketplacesPage";
 import { OpticalPosForm } from "../components/OpticalPosForm";
 import { PatientsPage } from "../components/PatientsPage";
 import { ThemesPage } from "../components/ThemesPage";
@@ -26,6 +30,7 @@ import { InvoicesPage } from "../pages/InvoicesPage";
 import { ProductsPage } from "../pages/ProductsPage";
 import { SuppliersBrandsPage } from "../pages/SuppliersBrandsPage";
 import type { AuditLogItem, Branch, User, UserRole } from "../types/erp";
+import { canAction, canViewTab } from "../utils/permissions";
 import {
   BlurFade,
   DotPattern,
@@ -210,6 +215,13 @@ export function MagicAppShell(props: MagicAppShellProps) {
       onClick: () => setActiveTab("pos"),
     },
     {
+      id: "daily_ledger",
+      label: "Günlük Kasa Defteri",
+      icon: <BookOpenCheck className="h-[19px] w-[19px]" />,
+      active: activeTab === "daily_ledger",
+      onClick: () => setActiveTab("daily_ledger"),
+    },
+    {
       id: "patients",
       label: "Hasta Takibi",
       icon: <UserRound className="h-[19px] w-[19px]" />,
@@ -256,15 +268,33 @@ export function MagicAppShell(props: MagicAppShellProps) {
     ...(isAdmin
       ? [
           {
+            id: "marketplaces",
+            label: "Pazaryerleri",
+            icon: <Globe className="h-[19px] w-[19px]" />,
+            active: activeTab === "marketplaces",
+            onClick: () => setActiveTab("marketplaces"),
+          },
+          {
             id: "themes",
             label: "Temalar",
             icon: <Palette className="h-[19px] w-[19px]" />,
             active: activeTab === "themes",
             onClick: () => setActiveTab("themes"),
           },
+          {
+            id: "data_admin",
+            label: "Veriler",
+            icon: <Database className="h-[19px] w-[19px]" />,
+            active: activeTab === "data_admin",
+            onClick: () => setActiveTab("data_admin"),
+          },
         ]
       : []),
-  ];
+  ].filter((item) =>
+    item.id === "themes" || item.id === "data_admin" || item.id === "marketplaces"
+      ? isAdmin
+      : canViewTab(user, item.id)
+  );
 
   return (
     <div className="relative min-h-screen bg-white pb-24 text-[#171717] dark:bg-[#171717] dark:text-[#F5F5F5]">
@@ -341,37 +371,70 @@ export function MagicAppShell(props: MagicAppShellProps) {
       <main className="relative z-10 mx-auto max-w-[1360px] px-4 py-6 lg:px-8 lg:py-7">
         <div key={`${activeTab}-${user.branch_id}`}>
           {activeTab === "executive_summary" && (
-            <MagicExecutiveSummaryPage token={token} isAdmin={isAdmin} />
+            <MagicExecutiveSummaryPage token={token} isAdmin={canViewTab(user, "executive_summary")} />
           )}
           {activeTab === "dashboard_atakum" && (
-            <MagicBranchLedgerPage token={token} isAdmin={isAdmin} branchId={1} />
+            <MagicBranchLedgerPage token={token} isAdmin={canViewTab(user, "dashboard_atakum")} branchId={1} />
           )}
           {activeTab === "dashboard_meydan" && (
-            <MagicBranchLedgerPage token={token} isAdmin={isAdmin} branchId={2} />
+            <MagicBranchLedgerPage token={token} isAdmin={canViewTab(user, "dashboard_meydan")} branchId={2} />
           )}
           {activeTab === "pos" && (
             <BlurFade>
-              <OpticalPosForm skin="apple" token={token} />
+              <OpticalPosForm
+                skin="apple"
+                token={token}
+                mode="form"
+                canCreate={canAction(user, "pos", "create")}
+                canEdit={canAction(user, "pos", "edit")}
+                canCancel={canAction(user, "pos", "cancel")}
+              />
+            </BlurFade>
+          )}
+          {activeTab === "daily_ledger" && (
+            <BlurFade>
+              <OpticalPosForm
+                skin="apple"
+                token={token}
+                mode="history"
+                canCreate={canAction(user, "pos", "create")}
+                canEdit={canAction(user, "pos", "edit")}
+                canCancel={canAction(user, "pos", "cancel")}
+              />
             </BlurFade>
           )}
           {activeTab === "patients" && (
             <BlurFade>
-              <PatientsPage skin="apple" token={token} />
+              <PatientsPage skin="apple" token={token} canEdit={canAction(user, "patients", "edit")} />
             </BlurFade>
           )}
           {activeTab === "invoices" && (
             <BlurFade>
-              <InvoicesPage token={token} />
+              <InvoicesPage
+                token={token}
+                isAdmin={isAdmin}
+                canImport={canAction(user, "invoices", "import")}
+                canApprove={canAction(user, "invoices", "approve")}
+              />
             </BlurFade>
           )}
           {activeTab === "products" && (
             <BlurFade>
-              <ProductsPage token={token} />
+              <ProductsPage
+                token={token}
+                isAdmin={isAdmin}
+                canEdit={canAction(user, "products", "edit")}
+              />
             </BlurFade>
           )}
           {activeTab === "suppliers_brands" && (
             <BlurFade>
-              <SuppliersBrandsPage token={token} isAdmin={isAdmin} />
+              <SuppliersBrandsPage
+                token={token}
+                isAdmin={canAction(user, "suppliers_brands", "manage")}
+                canEdit={canAction(user, "suppliers_brands", "edit")}
+                canDelete={isAdmin}
+              />
             </BlurFade>
           )}
           {activeTab === "themes" && isAdmin && (
@@ -382,6 +445,16 @@ export function MagicAppShell(props: MagicAppShellProps) {
                 dark={dark}
                 setTheme={setTheme}
               />
+            </BlurFade>
+          )}
+          {activeTab === "data_admin" && isAdmin && (
+            <BlurFade>
+              <DataManagementPage token={token} />
+            </BlurFade>
+          )}
+          {activeTab === "marketplaces" && isAdmin && (
+            <BlurFade>
+              <MarketplacesPage token={token} branches={branches} />
             </BlurFade>
           )}
 

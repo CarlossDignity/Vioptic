@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 
 import { api, ApiError } from "../services/api";
+import { getIstanbulTodayIso } from "../utils/date";
 import type {
   DashboardSummary,
   ExecutiveOverview,
@@ -95,7 +96,7 @@ export function ExecutiveSummaryPage({
   const [selectedYear, setSelectedYear] = useState(() => now.getFullYear());
   const [selectedMonth, setSelectedMonth] = useState(() => now.getMonth() + 1);
   const [dayFilter, setDayFilter] = useState<"last3" | "last7" | "all">("last3");
-  const todayIso = useMemo(() => now.toISOString().slice(0, 10), [now]);
+  const todayIso = useMemo(() => getIstanbulTodayIso(), []);
 
   const [allSum, setAllSum] = useState<DashboardSummary | null>(null);
   const [atakumSum, setAtakumSum] = useState<DashboardSummary | null>(null);

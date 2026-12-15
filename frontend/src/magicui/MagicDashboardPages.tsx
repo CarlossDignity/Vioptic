@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 
 import { api, ApiError } from "../services/api";
+import { getIstanbulTodayIso } from "../utils/date";
 import type {
   DailyBrandLedger,
   DashboardSummary,
@@ -116,7 +117,7 @@ export function MagicExecutiveSummaryPage({
   isAdmin: boolean;
 }) {
   const now = useMemo(() => new Date(), []);
-  const todayIso = useMemo(() => now.toISOString().slice(0, 10), [now]);
+  const todayIso = useMemo(() => getIstanbulTodayIso(), []);
 
   const [selectedYear, setSelectedYear] = useState(() => now.getFullYear());
   const [selectedMonth, setSelectedMonth] = useState(() => now.getMonth() + 1);
@@ -589,7 +590,7 @@ export function MagicBranchLedgerPage({
   branchId: 1 | 2;
 }) {
   const now = useMemo(() => new Date(), []);
-  const todayIso = useMemo(() => now.toISOString().slice(0, 10), [now]);
+  const todayIso = useMemo(() => getIstanbulTodayIso(), []);
 
   const isAtakum = branchId === 1;
   const branchName = isAtakum ? "Atakum Şube" : "Meydan Şube";

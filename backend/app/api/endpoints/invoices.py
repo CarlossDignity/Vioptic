@@ -2,15 +2,15 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 import re
-from typing import Optional
+from typing import Annotated, Optional
 
-from fastapi import APIRouter, File, HTTPException, UploadFile, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from sqlalchemy import select, update
 from sqlalchemy.orm import selectinload
 
 from app.core.audit import model_to_dict, record_audit_log
-from app.core.deps import AdminUser, DBSession, StaffOrAdminUser
-from app.models.enums import AuditAction, BarcodeType, InvoiceStatus, ProductCategory, RoundingRule
+from app.core.deps import AdminUser, DBSession, require_permission, resolve_user_permissions
+from app.models.enums import AuditAction, BarcodeType, InvoiceStatus, ProductCategory, RoundingRule, UserRole
 from app.models.models import (
     Brand,
     Product,
@@ -18,13 +18,16 @@ from app.models.models import (
     PurchaseInvoiceItem,
     Supplier,
     SupplierBrand,
+    User,
 )
 from app.schemas.invoice import (
     EDMFetchRequest,
     EDMImportUUIDsRequest,
     EDMInvoicePreviewItem,
+    EDMPreviewHtmlRequest,
     EDMStatusRead,
     InvoiceApproveRequest,
+    InvoiceHtmlPreviewRead,
     PurchaseInvoiceItemRead,
     PurchaseInvoiceRead,
 )
@@ -33,8 +36,13 @@ from app.services.edm_ubl import (
     EDMSoapClient,
     SAMPLE_UBL_TR_XML,
     parse_ubl_tr_invoice,
+    render_ubl_tr_to_html,
 )
 from app.services.pricing import calculate_suggested_sale_price, round_money
+
+InvoiceViewer = Annotated[User, Depends(require_permission("invoices", "view"))]
+InvoiceImporter = Annotated[User, Depends(require_permission("invoices", "import"))]
+InvoiceApprover = Annotated[User, Depends(require_permission("invoices", "approve"))]
 
 router = APIRouter(prefix="/invoices", tags=["EDM e-Fatura (UBL-TR)"])
 
@@ -352,7 +360,7 @@ async def _import_xml_content(
 
 @router.get("", response_model=list[PurchaseInvoiceRead])
 async def list_invoices(
-    user: StaffOrAdminUser,
+    user: InvoiceViewer,
     db: DBSession,
 ) -> list[PurchaseInvoiceRead]:
     stmt = (
@@ -371,7 +379,7 @@ async def list_invoices(
 @router.get("/{invoice_id}", response_model=PurchaseInvoiceRead)
 async def get_invoice(
     invoice_id: int,
-    user: StaffOrAdminUser,
+    user: InvoiceViewer,
     db: DBSession,
 ) -> PurchaseInvoiceRead:
     inv = (
@@ -398,9 +406,9 @@ MAX_XML_BYTES = 5 * 1024 * 1024
 
 @router.post("/upload-xml", response_model=PurchaseInvoiceRead, status_code=status.HTTP_201_CREATED)
 async def upload_ubl_xml(
+    user: InvoiceImporter,
+    db: DBSession,
     file: UploadFile = File(...),
-    user: StaffOrAdminUser = None,
-    db: DBSession = None,
 ) -> PurchaseInvoiceRead:
     if file.filename and not file.filename.lower().endswith(".xml"):
         raise HTTPException(
@@ -421,7 +429,7 @@ async def upload_ubl_xml(
 
 @router.post("/import-sample", response_model=PurchaseInvoiceRead, status_code=status.HTTP_201_CREATED)
 async def import_sample_ubl_xml(
-    user: StaffOrAdminUser,
+    user: InvoiceImporter,
     db: DBSession,
 ) -> PurchaseInvoiceRead:
     xml_data = SAMPLE_UBL_TR_XML
@@ -429,14 +437,14 @@ async def import_sample_ubl_xml(
         xml_data = xml_data.replace(
             "EDM2026000004821", f"EDM2026S{user.branch_id}004821"
         ).replace(
-            "8e6d1c54-3b9a-4d2e-9c1f-202605140001",
-            f"8e6d1c54-3b9a-4d2e-9c1f-20260514000{user.branch_id}",
+            "9f4c2b80-7a11-4e92-b830-202611230001",
+            f"9f4c2b80-7a11-4e92-b830-20261123{user.branch_id:04d}",
         )
     return await _import_xml_content(db, xml_data, user, source="XML_UPLOAD")
 
 @router.get("/edm/status", response_model=EDMStatusRead)
 async def get_edm_status(
-    _user: StaffOrAdminUser,
+    _user: InvoiceViewer,
 ) -> EDMStatusRead:
     client = EDMSoapClient()
     return EDMStatusRead(
@@ -450,7 +458,7 @@ async def get_edm_status(
 @router.post("/edm/preview", response_model=list[EDMInvoicePreviewItem])
 async def preview_edm_invoices(
     payload: EDMFetchRequest,
-    _user: StaffOrAdminUser,
+    _user: InvoiceImporter,
     db: DBSession,
 ) -> list[EDMInvoicePreviewItem]:
     client = EDMSoapClient()
@@ -493,12 +501,63 @@ async def preview_edm_invoices(
     ]
 
 
+@router.post("/edm/preview-html", response_model=InvoiceHtmlPreviewRead)
+async def preview_edm_invoice_html(
+    payload: EDMPreviewHtmlRequest,
+    _user: InvoiceImporter,
+) -> InvoiceHtmlPreviewRead:
+    client = EDMSoapClient()
+    try:
+        html = await client.fetch_invoice_html_by_uuid(
+            payload.invoice_uuid,
+            direction=payload.direction,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    return InvoiceHtmlPreviewRead(invoice_uuid=payload.invoice_uuid, html=html)
+
+
+@router.get("/{invoice_id}/html", response_model=InvoiceHtmlPreviewRead)
+async def get_invoice_html_preview(
+    invoice_id: int,
+    user: InvoiceViewer,
+    db: DBSession,
+) -> InvoiceHtmlPreviewRead:
+    inv = (
+        await db.execute(select(PurchaseInvoice).where(PurchaseInvoice.id == invoice_id))
+    ).scalar_one_or_none()
+    if inv is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fatura bulunamadı.")
+    if inv.branch_id != user.branch_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Yalnızca kendi şubenizdeki faturaları görüntüleyebilirsiniz.",
+        )
+    if not inv.raw_xml:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Bu fatura için ham XML kaydı bulunamadı.",
+        )
+    html = render_ubl_tr_to_html(inv.raw_xml)
+    return InvoiceHtmlPreviewRead(
+        invoice_number=inv.invoice_number,
+        invoice_uuid=inv.invoice_uuid,
+        html=html,
+    )
+
+
 @router.post("/edm/import-uuids", response_model=list[PurchaseInvoiceRead])
 async def import_edm_invoices_by_uuids(
     payload: EDMImportUUIDsRequest,
-    user: StaffOrAdminUser,
+    user: InvoiceImporter,
     db: DBSession,
 ) -> list[PurchaseInvoiceRead]:
+    if payload.auto_approve and user.role != UserRole.ADMIN:
+        if not resolve_user_permissions(user).get("invoices", {}).get("approve", False):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Otomatik stok onayı için fatura onay yetkisi gereklidir.",
+            )
     client = EDMSoapClient()
     try:
         docs = await client.fetch_invoices_xml_by_uuids(
@@ -530,7 +589,7 @@ async def import_edm_invoices_by_uuids(
 @router.post("/edm/fetch", response_model=list[PurchaseInvoiceRead])
 async def fetch_from_edm_soap(
     payload: EDMFetchRequest,
-    user: StaffOrAdminUser,
+    user: InvoiceImporter,
     db: DBSession,
 ) -> list[PurchaseInvoiceRead]:
     client = EDMSoapClient()
@@ -557,7 +616,7 @@ async def fetch_from_edm_soap(
 async def approve_invoice_to_stock(
     invoice_id: int,
     payload: InvoiceApproveRequest,
-    user: StaffOrAdminUser,
+    user: InvoiceApprover,
     db: DBSession,
 ) -> PurchaseInvoiceRead:
     invoice = (
@@ -584,6 +643,26 @@ async def approve_invoice_to_stock(
             detail=f"Sadece TASLAK (DRAFT) durumundaki faturalar onaylanabilir (Mevcut: {invoice.status.value}).",
         )
 
+    now_utc = datetime.now(timezone.utc)
+    claim_res = await db.execute(
+        update(PurchaseInvoice)
+        .where(
+            PurchaseInvoice.id == invoice_id,
+            PurchaseInvoice.branch_id == user.branch_id,
+            PurchaseInvoice.status == InvoiceStatus.DRAFT,
+        )
+        .values(
+            status=InvoiceStatus.APPROVED,
+            approved_by_id=user.id,
+            approved_at=now_utc,
+        )
+    )
+    if (claim_res.rowcount or 0) != 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Fatura eşzamanlı olarak zaten onaylanmış.",
+        )
+
     override_map = {ov.item_id: ov for ov in payload.items}
     created_products = 0
     updated_products = 0
@@ -600,17 +679,17 @@ async def approve_invoice_to_stock(
             if ov.brand_id is not None:
                 item.brand_id = ov.brand_id
             if ov.parsed_model_code is not None:
-                item.parsed_model_code = ov.parsed_model_code.strip().upper()
+                item.parsed_model_code = ov.parsed_model_code.strip().upper()[:80]
             if ov.parsed_color_code is not None:
-                item.parsed_color_code = ov.parsed_color_code.strip() or None
+                item.parsed_color_code = ov.parsed_color_code.strip()[:50] or None
             if ov.parsed_ekartman is not None:
-                item.parsed_ekartman = ov.parsed_ekartman.strip() or None
+                item.parsed_ekartman = ov.parsed_ekartman.strip()[:32] or None
             if ov.parsed_gender is not None:
-                item.parsed_gender = ov.parsed_gender.strip() or None
+                item.parsed_gender = ov.parsed_gender.strip()[:20] or None
             if ov.parsed_category is not None:
-                item.parsed_category = ov.parsed_category.strip() or None
+                item.parsed_category = ov.parsed_category.strip()[:30] or None
             if ov.custom_sku is not None:
-                item.custom_sku = ov.custom_sku.strip() or None
+                item.custom_sku = ov.custom_sku.strip()[:64] or None
             if ov.final_sale_price is not None:
                 item.final_sale_price = round_money(ov.final_sale_price)
 
@@ -624,18 +703,20 @@ async def approve_invoice_to_stock(
         await _ensure_supplier_brand_link(db, invoice.supplier_id, brand.id)
         _learn_brand_alias(brand, item.seller_item_code, item.raw_item_name)
 
-        model_code = (item.parsed_model_code or f"LINE{item.line_number}").upper()
+        model_code = (item.parsed_model_code or f"LINE{item.line_number}").upper()[:80]
         existing_prod = (
             await db.execute(
-                select(Product).where(
+                select(Product)
+                .where(
                     Product.branch_id == user.branch_id,
                     Product.brand_id == brand.id,
                     Product.model_code == model_code,
                     Product.color_code == item.parsed_color_code,
                     Product.ekartman == item.parsed_ekartman,
                 )
+                .order_by(Product.id.asc())
             )
-        ).scalar_one_or_none()
+        ).scalars().first()
 
         is_manual = item.final_sale_price != item.suggested_sale_price
 
@@ -648,7 +729,17 @@ async def approve_invoice_to_stock(
                 existing_prod.sale_price = item.final_sale_price
                 existing_prod.is_manual_price = existing_prod.is_manual_price or is_manual
             if item.custom_sku and not existing_prod.custom_sku:
-                existing_prod.custom_sku = item.custom_sku
+                sku_taken = (
+                    await db.execute(
+                        select(Product.id).where(
+                            Product.branch_id == user.branch_id,
+                            Product.custom_sku == item.custom_sku,
+                            Product.id != existing_prod.id,
+                        )
+                    )
+                ).scalars().first()
+                if sku_taken is None:
+                    existing_prod.custom_sku = item.custom_sku
             if item.parsed_gender and not existing_prod.gender:
                 existing_prod.gender = item.parsed_gender
             item.product_id = existing_prod.id
@@ -674,9 +765,22 @@ async def approve_invoice_to_stock(
             if not barcode:
                 raise HTTPException(status_code=500, detail="Benzersiz barkod üretilemedi.")
 
+            resolved_sku = item.custom_sku
+            if resolved_sku:
+                sku_taken = (
+                    await db.execute(
+                        select(Product.id).where(
+                            Product.branch_id == user.branch_id,
+                            Product.custom_sku == resolved_sku,
+                        )
+                    )
+                ).scalars().first()
+                if sku_taken is not None:
+                    resolved_sku = f"{resolved_sku[:54]}-{barcode[-6:]}"
+
             display_name = " ".join(
                 p for p in [brand.name, model_code, item.parsed_color_code, item.parsed_ekartman] if p
-            )
+            )[:255]
             try:
                 resolved_category = ProductCategory(item.parsed_category) if item.parsed_category else ProductCategory.SUNGLASSES
             except ValueError:
@@ -686,7 +790,7 @@ async def approve_invoice_to_stock(
                 branch_id=user.branch_id,
                 barcode=barcode,
                 barcode_type=BarcodeType.EAN13,
-                custom_sku=item.custom_sku,
+                custom_sku=resolved_sku,
                 brand_id=brand.id,
                 supplier_id=invoice.supplier_id,
                 category=resolved_category,
@@ -717,7 +821,7 @@ async def approve_invoice_to_stock(
 
     invoice.status = InvoiceStatus.APPROVED
     invoice.approved_by_id = user.id
-    invoice.approved_at = datetime.now(timezone.utc)
+    invoice.approved_at = now_utc
     if payload.notes:
         invoice.notes = payload.notes
 
@@ -774,6 +878,11 @@ async def delete_invoice(
     ).scalar_one_or_none()
     if invoice is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fatura bulunamadı.")
+    if invoice.status == InvoiceStatus.APPROVED:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Onaylanıp stoğa alınmış faturalar silinemez. (Yalnızca taslak faturalar silinebilir.)",
+        )
 
     inv_no = invoice.invoice_number
     inv_uuid = invoice.invoice_uuid
@@ -785,20 +894,23 @@ async def delete_invoice(
 
     sup = (await db.execute(select(Supplier).where(Supplier.id == sup_id))).scalar_one_or_none()
     if sup is not None and not sup.is_active:
-        remaining = (
+        remaining_inv = (
             await db.execute(select(PurchaseInvoice.id).where(PurchaseInvoice.supplier_id == sup_id))
         ).first()
-        if remaining is None:
+        remaining_prod = (
+            await db.execute(select(Product.id).where(Product.supplier_id == sup_id))
+        ).first()
+        if remaining_inv is None and remaining_prod is None:
             await db.delete(sup)
 
     await record_audit_log(
         db,
-        action=AuditAction.INVOICE_IMPORT,
+        action=AuditAction.INVOICE_DELETE,
         entity_type="PurchaseInvoice",
         entity_id=invoice_id,
         user=admin,
         old_values={"invoice_number": inv_no, "invoice_uuid": inv_uuid},
-        description=f"Fatura silindi (ADMIN): {inv_no} (ETTN: {inv_uuid})",
+        description=f"Taslak fatura silindi (ADMIN): {inv_no} (ETTN: {inv_uuid})",
     )
     await db.commit()
     return {"message": f"{inv_no} numaralı fatura silindi."}

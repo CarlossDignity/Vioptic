@@ -58,7 +58,7 @@ async def list_suppliers(
 @router.post("", response_model=SupplierRead, status_code=status.HTTP_201_CREATED)
 async def create_supplier(
     payload: SupplierCreate,
-    user: StaffOrAdminUser,
+    user: SupplierManager,
     db: DBSession,
 ) -> SupplierRead:
     existing = await db.execute(select(Supplier).where(Supplier.vkn == payload.vkn.strip()))
@@ -123,7 +123,18 @@ async def update_supplier(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tedarikçi bulunamadı.")
 
     old_snapshot = model_to_dict(supplier)
-    for field, val in payload.model_dump(exclude_unset=True).items():
+    update_data = payload.model_dump(exclude_unset=True)
+    if "name" in update_data:
+        if update_data["name"] is None or not str(update_data["name"]).strip():
+            update_data.pop("name")
+        else:
+            update_data["name"] = str(update_data["name"]).strip()
+    if "is_active" in update_data and update_data["is_active"] is None:
+        update_data.pop("is_active")
+    for opt_field in ("tax_office", "phone", "email", "address", "notes"):
+        if opt_field in update_data and isinstance(update_data[opt_field], str):
+            update_data[opt_field] = update_data[opt_field].strip() or None
+    for field, val in update_data.items():
         setattr(supplier, field, val)
 
     await record_audit_log(
@@ -150,7 +161,7 @@ async def update_supplier(
 async def link_supplier_brand(
     supplier_id: int,
     brand_id: int,
-    user: StaffOrAdminUser,
+    user: SupplierManager,
     db: DBSession,
 ) -> MessageResponse:
     supplier = (await db.execute(select(Supplier).where(Supplier.id == supplier_id))).scalar_one_or_none()

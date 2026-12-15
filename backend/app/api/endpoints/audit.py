@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 
 from app.core.deps import DBSession, require_permission
-from app.models.enums import AuditAction
+from app.models.enums import AuditAction, UserRole
 from app.models.models import AuditLog, User
 from app.schemas.audit import AuditLogListResponse, AuditLogRead
 
@@ -16,7 +16,7 @@ router = APIRouter(prefix="/audit-logs", tags=["Audit Logs"])
 
 @router.get("", response_model=AuditLogListResponse)
 async def list_audit_logs(
-    _admin: AuditViewer,
+    viewer: AuditViewer,
     db: DBSession,
     action: Optional[AuditAction] = Query(default=None),
     user_id: Optional[int] = Query(default=None),
@@ -28,10 +28,12 @@ async def list_audit_logs(
     offset: int = Query(default=0, ge=0),
 ) -> AuditLogListResponse:
     filters = []
+    if viewer.role != UserRole.ADMIN:
+        filters.append(AuditLog.user_id == viewer.id)
+    elif user_id is not None:
+        filters.append(AuditLog.user_id == user_id)
     if action is not None:
         filters.append(AuditLog.action == action)
-    if user_id is not None:
-        filters.append(AuditLog.user_id == user_id)
     if entity_type:
         filters.append(AuditLog.entity_type == entity_type)
     if entity_id:

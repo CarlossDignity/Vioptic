@@ -20,6 +20,9 @@ class UpdateUserBranchesRequest(BaseModel):
 class UpdateUserPermissionsRequest(BaseModel):
     permissions: dict[str, dict[str, bool]]
 
+class UserActiveUpdate(BaseModel):
+    is_active: bool
+
 class ResetPasswordRequest(BaseModel):
     new_password: str = Field(..., min_length=8, max_length=128)
 
@@ -54,7 +57,7 @@ class UserCreate(BaseModel):
     username: str = Field(..., min_length=3, max_length=50)
     email: EmailStr
     full_name: str = Field(..., min_length=2, max_length=120)
-    password: str = Field(..., min_length=6, max_length=128)
+    password: str = Field(..., min_length=8, max_length=128)
     role: UserRole = UserRole.STAFF
     branch_id: int = Field(default=1, ge=1)
     allowed_branch_ids: Optional[list[int]] = None

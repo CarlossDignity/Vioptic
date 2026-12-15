@@ -1,15 +1,27 @@
 # Created by Vioniqa
 import calendar
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
-from app.core.deps import DBSession, require_any_permission
-from app.models.enums import InvoiceStatus, ProductCategory, SaleStatus
+from app.core.deps import (
+    DBSession,
+    require_any_permission,
+    require_permission,
+    resolve_user_allowed_branch_ids,
+    resolve_user_permissions,
+)
+from app.core.tz import (
+    to_tr_dt,
+    tr_date_range_bounds_utc,
+    tr_day_bounds_utc,
+    tr_today,
+)
+from app.models.enums import InvoiceStatus, ProductCategory, SaleStatus, UserRole
 from app.models.models import (
     Brand,
     Patient,
@@ -38,22 +50,39 @@ DashboardViewer = Annotated[
     User,
     Depends(require_any_permission(("executive_summary", "view"), ("cash_ledger", "view"))),
 ]
+ExecutiveViewer = Annotated[
+    User,
+    Depends(require_permission("executive_summary", "view")),
+]
 
 router = APIRouter(prefix="/dashboard", tags=["Admin Dashboard & Kasa Defteri"])
 
-def _day_bounds_utc(d: date) -> tuple[datetime, datetime]:
-    start = datetime.combine(d, time.min, tzinfo=timezone.utc)
-    end = start + timedelta(days=1)
-    return start, end
+
+def _resolve_branch_scope(user: User, branch_id: Optional[int]) -> list[int] | None:
+    perms = resolve_user_permissions(user)
+    can_view_all = user.role == UserRole.ADMIN or perms.get("executive_summary", {}).get("view", False)
+    allowed = resolve_user_allowed_branch_ids(user)
+    if branch_id is not None:
+        if not can_view_all and branch_id not in allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Bu şubenin verilerini görüntüleme yetkiniz bulunmamaktadır.",
+            )
+        return [branch_id]
+    if can_view_all:
+        return None
+    return allowed
+
 
 @router.get("/summary", response_model=DashboardSummaryResponse)
 async def get_dashboard_summary(
-    _admin: DashboardViewer,
+    user: DashboardViewer,
     db: DBSession,
     branch_id: Optional[int] = Query(default=None, ge=1),
 ) -> DashboardSummaryResponse:
-    today = datetime.now(timezone.utc).date()
-    day_start, day_end = _day_bounds_utc(today)
+    scoped_branches = _resolve_branch_scope(user, branch_id)
+    today = tr_today()
+    day_start, day_end = tr_day_bounds_utc(today)
 
     prod_filters = [Product.is_active.is_(True)]
     inv_filters = [PurchaseInvoice.status == InvoiceStatus.DRAFT]
@@ -62,10 +91,10 @@ async def get_dashboard_summary(
         SalesForm.created_at >= day_start,
         SalesForm.created_at < day_end,
     ]
-    if branch_id is not None:
-        prod_filters.append(Product.branch_id == branch_id)
-        inv_filters.append(PurchaseInvoice.branch_id == branch_id)
-        sale_filters.append(SalesForm.branch_id == branch_id)
+    if scoped_branches is not None:
+        prod_filters.append(Product.branch_id.in_(scoped_branches))
+        inv_filters.append(PurchaseInvoice.branch_id.in_(scoped_branches))
+        sale_filters.append(SalesForm.branch_id.in_(scoped_branches))
 
     total_products = (await db.execute(select(func.count(Product.id)).where(*prod_filters))).scalar_one()
     total_stock = (
@@ -103,21 +132,22 @@ async def get_dashboard_summary(
 
 @router.get("/daily-brand-ledger", response_model=DailyBrandLedgerResponse)
 async def get_daily_brand_ledger(
-    _admin: DashboardViewer,
+    user: DashboardViewer,
     db: DBSession,
     target_date: Optional[date] = Query(default=None),
     branch_id: Optional[int] = Query(default=None, ge=1),
 ) -> DailyBrandLedgerResponse:
-    day = target_date or datetime.now(timezone.utc).date()
-    day_start, day_end = _day_bounds_utc(day)
+    scoped_branches = _resolve_branch_scope(user, branch_id)
+    day = target_date or tr_today()
+    day_start, day_end = tr_day_bounds_utc(day)
 
     filters = [
         SalesForm.status == SaleStatus.COMPLETED,
         SalesForm.created_at >= day_start,
         SalesForm.created_at < day_end,
     ]
-    if branch_id is not None:
-        filters.append(SalesForm.branch_id == branch_id)
+    if scoped_branches is not None:
+        filters.append(SalesForm.branch_id.in_(scoped_branches))
 
     sales = (
         await db.execute(
@@ -176,7 +206,7 @@ async def get_daily_brand_ledger(
 
 @router.get("/monthly-cash-ledger", response_model=MonthlyCashLedgerResponse)
 async def get_monthly_cash_ledger(
-    _admin: DashboardViewer,
+    user: DashboardViewer,
     db: DBSession,
     year: Optional[int] = Query(default=None, ge=2020, le=2100),
     month: Optional[int] = Query(default=None, ge=1, le=12),
@@ -184,26 +214,26 @@ async def get_monthly_cash_ledger(
     end_date: Optional[date] = Query(default=None),
     branch_id: Optional[int] = Query(default=None, ge=1),
 ) -> MonthlyCashLedgerResponse:
+    scoped_branches = _resolve_branch_scope(user, branch_id)
     if year is not None and month is not None:
         last_day_num = calendar.monthrange(year, month)[1]
         first_day = date(year, month, 1)
         last_day = date(year, month, last_day_num)
         total_days = last_day_num
     else:
-        last_day = end_date or datetime.now(timezone.utc).date()
+        last_day = end_date or tr_today()
         first_day = last_day - timedelta(days=days - 1)
         total_days = days
 
-    start_dt = datetime.combine(first_day, time.min, tzinfo=timezone.utc)
-    end_dt = datetime.combine(last_day + timedelta(days=1), time.min, tzinfo=timezone.utc)
+    start_dt, end_dt = tr_date_range_bounds_utc(first_day, last_day)
 
     filters = [
         SalesForm.status == SaleStatus.COMPLETED,
         SalesForm.created_at >= start_dt,
         SalesForm.created_at < end_dt,
     ]
-    if branch_id is not None:
-        filters.append(SalesForm.branch_id == branch_id)
+    if scoped_branches is not None:
+        filters.append(SalesForm.branch_id.in_(scoped_branches))
 
     sales = (await db.execute(select(SalesForm).where(*filters))).scalars().all()
 
@@ -218,7 +248,7 @@ async def get_monthly_cash_ledger(
         }
 
     for sale in sales:
-        sale_day = sale.created_at.date()
+        sale_day = to_tr_dt(sale.created_at).date()
         if sale_day in by_day:
             entry = by_day[sale_day]
             entry["count"] += 1
@@ -249,12 +279,13 @@ async def get_monthly_cash_ledger(
 
 @router.get("/monthly-history", response_model=MonthlyHistoryResponse)
 async def get_monthly_history(
-    _admin: DashboardViewer,
+    user: DashboardViewer,
     db: DBSession,
     months: int = Query(default=12, ge=1, le=36),
     branch_id: Optional[int] = Query(default=None, ge=1),
 ) -> MonthlyHistoryResponse:
-    today = datetime.now(timezone.utc).date()
+    scoped_branches = _resolve_branch_scope(user, branch_id)
+    today = tr_today()
     month_keys: list[tuple[int, int]] = []
     y, m = today.year, today.month
     for _ in range(months):
@@ -266,12 +297,10 @@ async def get_monthly_history(
     month_keys.reverse()
 
     first_y, first_m = month_keys[0]
-    start_dt = datetime.combine(date(first_y, first_m, 1), time.min, tzinfo=timezone.utc)
     end_day_num = calendar.monthrange(today.year, today.month)[1]
-    end_dt = datetime.combine(
-        date(today.year, today.month, end_day_num) + timedelta(days=1),
-        time.min,
-        tzinfo=timezone.utc,
+    start_dt, end_dt = tr_date_range_bounds_utc(
+        date(first_y, first_m, 1),
+        date(today.year, today.month, end_day_num),
     )
 
     filters = [
@@ -279,8 +308,8 @@ async def get_monthly_history(
         SalesForm.created_at >= start_dt,
         SalesForm.created_at < end_dt,
     ]
-    if branch_id is not None:
-        filters.append(SalesForm.branch_id == branch_id)
+    if scoped_branches is not None:
+        filters.append(SalesForm.branch_id.in_(scoped_branches))
 
     sales = (await db.execute(select(SalesForm).where(*filters))).scalars().all()
 
@@ -295,7 +324,8 @@ async def get_monthly_history(
     }
 
     for sale in sales:
-        key = (sale.created_at.year, sale.created_at.month)
+        sale_tr = to_tr_dt(sale.created_at)
+        key = (sale_tr.year, sale_tr.month)
         if key in buckets:
             b = buckets[key]
             b["count"] += 1
@@ -324,15 +354,16 @@ async def get_monthly_history(
 
 @router.get("/executive-overview", response_model=ExecutiveOverviewResponse)
 async def get_executive_overview(
-    _admin: DashboardViewer,
+    user: ExecutiveViewer,
     db: DBSession,
     branch_id: Optional[int] = Query(default=None, ge=1),
 ) -> ExecutiveOverviewResponse:
+    scoped_branches = _resolve_branch_scope(user, branch_id)
     prod_filters = [Product.is_active.is_(True)]
     patient_filters = []
-    if branch_id is not None:
-        prod_filters.append(Product.branch_id == branch_id)
-        patient_filters.append(Patient.branch_id == branch_id)
+    if scoped_branches is not None:
+        prod_filters.append(Product.branch_id.in_(scoped_branches))
+        patient_filters.append(Patient.branch_id.in_(scoped_branches))
 
     products = (
         await db.execute(

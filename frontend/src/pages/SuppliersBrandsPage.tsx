@@ -103,17 +103,24 @@ export function SuppliersBrandsPage({
   const [linkingBrandId, setLinkingBrandId] = useState<number | null>(null);
 
   const load = useCallback(async () => {
-    const [b, s, l] = await Promise.all([
-      api.listBrands(token),
-      api.listSuppliers(token),
-      api.listLenses(token).catch(() => [] as LensOption[]),
-    ]);
-    setBrands(b);
-    setSuppliers(s);
-    setLenses(l);
-    setSelectedSupplierId((cur) =>
-      cur && s.some((x) => x.id === cur) ? cur : s[0]?.id ?? null
-    );
+    try {
+      const [b, s, l] = await Promise.all([
+        api.listBrands(token),
+        api.listSuppliers(token),
+        api.listLenses(token).catch(() => [] as LensOption[]),
+      ]);
+      setBrands(b);
+      setSuppliers(s);
+      setLenses(l);
+      setSelectedSupplierId((cur) =>
+        cur && s.some((x) => x.id === cur) ? cur : s[0]?.id ?? null
+      );
+    } catch (err) {
+      setMsg({
+        status: "danger",
+        text: err instanceof Error ? err.message : "Katalog verileri yüklenemedi.",
+      });
+    }
   }, [token]);
 
   const handleCreateLens = async (e: React.FormEvent) => {
@@ -290,10 +297,10 @@ export function SuppliersBrandsPage({
     try {
       await api.updateSupplier(token, editingSupplier.id, {
         name: editSupName.trim(),
-        phone: editSupPhone.trim() || undefined,
-        tax_office: editSupTaxOffice.trim() || undefined,
-        email: editSupEmail.trim() || undefined,
-        address: editSupAddress.trim() || undefined,
+        phone: editSupPhone.trim() || null,
+        tax_office: editSupTaxOffice.trim() || null,
+        email: editSupEmail.trim() || null,
+        address: editSupAddress.trim() || null,
       });
       setMsg({ status: "success", text: `${editSupName} güncellendi.` });
       setEditingSupplier(null);
@@ -561,7 +568,7 @@ export function SuppliersBrandsPage({
                 <Plus className="h-3.5 w-3.5" /> Yeni Marka
               </button>
             )}
-            {activeCatalogTab === "suppliers" && (
+            {activeCatalogTab === "suppliers" && isAdmin && (
               <button
                 type="button"
                 onClick={() => setSupplierSheetOpen(true)}
@@ -947,9 +954,9 @@ export function SuppliersBrandsPage({
                               <button
                                 key={b.id}
                                 type="button"
-                                disabled={busy}
-                                onClick={() => void toggleMatrix(selectedSupplier, b)}
-                                className={`flex cursor-pointer items-center justify-between gap-3 rounded-[4px] border px-3.5 py-2.5 text-left transition-colors ${
+                                disabled={busy || !isAdmin}
+                                onClick={() => isAdmin && void toggleMatrix(selectedSupplier, b)}
+                                className={`flex cursor-pointer items-center justify-between gap-3 rounded-[4px] border px-3.5 py-2.5 text-left transition-colors disabled:cursor-default disabled:opacity-75 ${
                                   linked
                                     ? "border-[#171717] bg-[#FAFAFA] dark:border-[#F5F5F5] dark:bg-[#222222]"
                                     : "border-[#E6E6E6] bg-white hover:border-[#BDBDBD] dark:border-[#2A2A2A] dark:bg-[#191919]"
@@ -1119,6 +1126,8 @@ export function SuppliersBrandsPage({
             <AppleFormField label="Kâr Marjı (%)" required>
               <AppleInput
                 type="number"
+                step="0.01"
+                min="0"
                 value={margin}
                 onChange={(e) => setMargin(e.target.value)}
                 className="font-mono tabular-nums"
@@ -1227,6 +1236,7 @@ export function SuppliersBrandsPage({
               <AppleInput
                 type="number"
                 step="0.01"
+                min="0"
                 value={editBrandMargin}
                 onChange={(e) => setEditBrandMargin(e.target.value)}
                 className="font-mono tabular-nums"

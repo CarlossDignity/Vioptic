@@ -25,7 +25,7 @@ def upgrade() -> None:
         sa.Column("name", sa.String(length=120), nullable=False),
         sa.Column("address", sa.Text(), nullable=True),
         sa.Column("phone", sa.String(length=30), nullable=True),
-        sa.Column("is_active", sa.Boolean(), server_default=sa.text("1"), nullable=False),
+        sa.Column("is_active", sa.Boolean(), server_default=sa.true(), nullable=False),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
@@ -60,6 +60,11 @@ def upgrade() -> None:
             {"id": 2, "code": "SUBE2", "name": "Şube 2", "is_active": True},
         ],
     )
+    if op.get_bind().dialect.name == "postgresql":
+        op.execute(
+            "SELECT setval(pg_get_serial_sequence('branches', 'id'), "
+            "COALESCE((SELECT MAX(id) FROM branches), 1), true)"
+        )
 
     for tbl in ("users", "products", "purchase_invoices", "sales_forms"):
         with op.batch_alter_table(tbl) as batch_op:
