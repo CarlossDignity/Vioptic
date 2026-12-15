@@ -40,6 +40,7 @@ import {
 } from "./components/AppleUI";
 import { BranchLedgerDashboard } from "./components/BranchLedgerDashboard";
 import { DataManagementPage } from "./components/DataManagementPage";
+import { EdmSettingsPage } from "./components/EdmSettingsPage";
 import { ExecutiveSummaryPage } from "./components/ExecutiveSummaryPage";
 import { MarketplacesPage } from "./components/MarketplacesPage";
 import { OpticalPosForm } from "./components/OpticalPosForm";
@@ -71,6 +72,7 @@ export type ActiveTab =
   | "users"
   | "themes"
   | "data_admin"
+  | "edm_settings"
   | "marketplaces";
 
 const TAB_TITLES: Record<ActiveTab, string> = {
@@ -87,6 +89,7 @@ const TAB_TITLES: Record<ActiveTab, string> = {
   users: "Personel Yönetimi",
   themes: "Temalar",
   data_admin: "Veriler",
+  edm_settings: "EDM",
   marketplaces: "Pazaryerleri",
 };
 
@@ -526,6 +529,7 @@ export default function App() {
         { id: "users", label: "Personel Yönetimi", icon: Users, adminOnly: true },
         ...(isAdmin
           ? [
+              { id: "edm_settings" as ActiveTab, label: "EDM", icon: FileCode2, adminOnly: true },
               { id: "marketplaces" as ActiveTab, label: "Pazaryerleri", icon: Globe, adminOnly: true },
               { id: "themes" as ActiveTab, label: "Temalar", icon: Palette, adminOnly: true },
               { id: "data_admin" as ActiveTab, label: "Veriler", icon: Database, adminOnly: true },
@@ -1051,8 +1055,9 @@ export default function App() {
                 token={token}
                 mode="form"
                 canCreate={canAction(user, "pos", "create")}
-                canEdit={canAction(user, "pos", "edit")}
-                canCancel={canAction(user, "pos", "cancel")}
+                canEdit={canAction(user, "daily_ledger", "edit")}
+                canCancel={canAction(user, "daily_ledger", "cancel")}
+                canDelete={canAction(user, "daily_ledger", "delete")}
               />
             )}
             {activeTab === "daily_ledger" && (
@@ -1062,8 +1067,9 @@ export default function App() {
                 token={token}
                 mode="history"
                 canCreate={canAction(user, "pos", "create")}
-                canEdit={canAction(user, "pos", "edit")}
-                canCancel={canAction(user, "pos", "cancel")}
+                canEdit={canAction(user, "daily_ledger", "edit")}
+                canCancel={canAction(user, "daily_ledger", "cancel")}
+                canDelete={canAction(user, "daily_ledger", "delete")}
               />
             )}
             {activeTab === "patients" && (
@@ -1108,6 +1114,7 @@ export default function App() {
               />
             )}
             {activeTab === "data_admin" && isAdmin && <DataManagementPage token={token} />}
+            {activeTab === "edm_settings" && isAdmin && <EdmSettingsPage token={token} />}
             {activeTab === "marketplaces" && isAdmin && (
               <MarketplacesPage token={token} branches={branchOptions} />
             )}

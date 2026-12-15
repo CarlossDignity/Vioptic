@@ -8,6 +8,7 @@ from app.api.endpoints import (
     brands,
     dashboard,
     data_admin,
+    edm,
     invoices,
     lenses,
     marketplaces,
@@ -30,4 +31,5 @@ api_router.include_router(invoices.router)
 api_router.include_router(sales.router)
 api_router.include_router(dashboard.router)
 api_router.include_router(data_admin.router)
+api_router.include_router(edm.router)
 api_router.include_router(marketplaces.router)

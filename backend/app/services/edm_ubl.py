@@ -576,6 +576,10 @@ class EDMClientBase(ABC):
         raise NotImplementedError
 
 
+EDM_LIVE_WSDL_URL = "https://portal2.edmbilisim.com.tr/EFaturaEDM/EFaturaEDM.svc"
+EDM_TEST_WSDL_URL = "https://test.edmbilisim.com.tr/EFaturaEDM21ea/EFaturaEDM.svc"
+
+
 class EDMSoapClient(EDMClientBase):
 
     def __init__(
@@ -584,12 +588,12 @@ class EDMSoapClient(EDMClientBase):
         username: str | None = None,
         password: str | None = None,
     ) -> None:
-        raw_url = (wsdl_url or settings.EDM_SOAP_WSDL_URL or "").strip()
+        raw_url = (wsdl_url if wsdl_url is not None else settings.EDM_SOAP_WSDL_URL or "").strip()
         if raw_url.lower().endswith("?wsdl"):
             raw_url = raw_url[:-5]
         self.wsdl_url = raw_url
-        self.username = (username or settings.EDM_USERNAME or "").strip()
-        self.password = (password or settings.EDM_PASSWORD or "").strip()
+        self.username = (username if username is not None else settings.EDM_USERNAME or "").strip()
+        self.password = (password if password is not None else settings.EDM_PASSWORD or "").strip()
 
     @property
     def is_configured(self) -> bool:
@@ -602,8 +606,7 @@ class EDMSoapClient(EDMClientBase):
     def _require_configured(self) -> None:
         if not self.is_configured:
             raise RuntimeError(
-                "EDM Bilişim SOAP API bilgileri (.env -> EDM_SOAP_WSDL_URL, EDM_USERNAME, EDM_PASSWORD) "
-                "tanımlı değil."
+                "EDM Bilişim SOAP API bilgileri tanımlı değil. Sistem → EDM ekranından bilgilerinizi girebilirsiniz."
             )
 
     def _build_request_header(self, session_id: str) -> str:
@@ -685,6 +688,14 @@ class EDMSoapClient(EDMClientBase):
             await self._soap_post(client, "LogoutRequest", body)
         except Exception:
             pass
+
+    async def test_connection(self) -> tuple[bool, str]:
+        self._require_configured()
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            session_id = await self._login(client)
+            await self._logout(client, session_id)
+        env_label = "Canlı Ortam" if self.environment == "LIVE" else "Test Ortamı"
+        return True, f"EDM Bilişim ({env_label}) oturum testi başarılı."
 
     @staticmethod
     def _decode_text_content(b64_text: str, preferred_exts: tuple[str, ...] = (".xml",)) -> str:

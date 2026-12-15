@@ -464,3 +464,22 @@ export interface MarketplaceSyncResult {
   message: string;
   preview: MarketplaceSyncPreviewItem[];
 }
+
+export interface EdmConfig {
+  environment: "LIVE" | "TEST";
+  wsdl_url: string;
+  username: string;
+  has_password: boolean;
+  is_configured: boolean;
+  config_source: "DATABASE" | "ENV" | "NONE";
+  last_test_at: string | null;
+  last_test_ok: boolean | null;
+  last_error: string | null;
+}
+
+export interface EdmTestResult {
+  ok: boolean;
+  message: string;
+  environment: string;
+  endpoint: string;
+}

@@ -5,6 +5,7 @@ import "./ui5-setup";
 import { applyFioriTheme } from "./ui5-setup";
 import { FioriBranchLedgerPage, FioriExecutiveSummaryPage } from "./FioriDashboardPages";
 import { DataManagementPage } from "../components/DataManagementPage";
+import { EdmSettingsPage } from "../components/EdmSettingsPage";
 import { MarketplacesPage } from "../components/MarketplacesPage";
 import { OpticalPosForm } from "../components/OpticalPosForm";
 import { PatientsPage } from "../components/PatientsPage";
@@ -29,6 +30,7 @@ export type FioriActiveTab =
   | "users"
   | "themes"
   | "data_admin"
+  | "edm_settings"
   | "marketplaces";
 
 const TAB_TITLES: Record<FioriActiveTab, string> = {
@@ -45,6 +47,7 @@ const TAB_TITLES: Record<FioriActiveTab, string> = {
   users: "Personel Yönetimi",
   themes: "Temalar",
   data_admin: "Veriler",
+  edm_settings: "EDM",
   marketplaces: "Pazaryerleri",
 };
 
@@ -365,6 +368,13 @@ export function FioriAppShell(props: FioriAppShellProps) {
             <>
               <ui5-side-navigation-item
                 slot="fixedItems"
+                text="EDM"
+                icon="document-text"
+                data-key="edm_settings"
+                selected={activeTab === "edm_settings" || undefined}
+              />
+              <ui5-side-navigation-item
+                slot="fixedItems"
                 text="Pazaryerleri"
                 icon="world"
                 data-key="marketplaces"
@@ -423,8 +433,9 @@ export function FioriAppShell(props: FioriAppShellProps) {
                 token={token}
                 mode="form"
                 canCreate={canAction(user, "pos", "create")}
-                canEdit={canAction(user, "pos", "edit")}
-                canCancel={canAction(user, "pos", "cancel")}
+                canEdit={canAction(user, "daily_ledger", "edit")}
+                canCancel={canAction(user, "daily_ledger", "cancel")}
+                canDelete={canAction(user, "daily_ledger", "delete")}
               />
             )}
             {activeTab === "daily_ledger" && (
@@ -434,8 +445,9 @@ export function FioriAppShell(props: FioriAppShellProps) {
                 token={token}
                 mode="history"
                 canCreate={canAction(user, "pos", "create")}
-                canEdit={canAction(user, "pos", "edit")}
-                canCancel={canAction(user, "pos", "cancel")}
+                canEdit={canAction(user, "daily_ledger", "edit")}
+                canCancel={canAction(user, "daily_ledger", "cancel")}
+                canDelete={canAction(user, "daily_ledger", "delete")}
               />
             )}
             {activeTab === "patients" && (
@@ -480,6 +492,7 @@ export function FioriAppShell(props: FioriAppShellProps) {
               />
             )}
             {activeTab === "data_admin" && isAdmin && <DataManagementPage token={token} />}
+            {activeTab === "edm_settings" && isAdmin && <EdmSettingsPage token={token} />}
             {activeTab === "marketplaces" && isAdmin && (
               <MarketplacesPage token={token} branches={branches} />
             )}

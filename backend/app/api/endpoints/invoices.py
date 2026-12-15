@@ -31,6 +31,7 @@ from app.schemas.invoice import (
     PurchaseInvoiceItemRead,
     PurchaseInvoiceRead,
 )
+from app.api.endpoints.edm import resolve_edm_client
 from app.services.barcode import generate_barcode
 from app.services.edm_ubl import (
     EDMSoapClient,
@@ -445,8 +446,9 @@ async def import_sample_ubl_xml(
 @router.get("/edm/status", response_model=EDMStatusRead)
 async def get_edm_status(
     _user: InvoiceViewer,
+    db: DBSession,
 ) -> EDMStatusRead:
-    client = EDMSoapClient()
+    client, _source = await resolve_edm_client(db)
     return EDMStatusRead(
         configured=client.is_configured,
         environment=client.environment,
@@ -461,7 +463,7 @@ async def preview_edm_invoices(
     _user: InvoiceImporter,
     db: DBSession,
 ) -> list[EDMInvoicePreviewItem]:
-    client = EDMSoapClient()
+    client, _source = await resolve_edm_client(db)
     try:
         headers = await client.list_invoice_headers(
             payload.start_date,
@@ -505,8 +507,9 @@ async def preview_edm_invoices(
 async def preview_edm_invoice_html(
     payload: EDMPreviewHtmlRequest,
     _user: InvoiceImporter,
+    db: DBSession,
 ) -> InvoiceHtmlPreviewRead:
-    client = EDMSoapClient()
+    client, _source = await resolve_edm_client(db)
     try:
         html = await client.fetch_invoice_html_by_uuid(
             payload.invoice_uuid,
@@ -558,7 +561,7 @@ async def import_edm_invoices_by_uuids(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Otomatik stok onayı için fatura onay yetkisi gereklidir.",
             )
-    client = EDMSoapClient()
+    client, _source = await resolve_edm_client(db)
     try:
         docs = await client.fetch_invoices_xml_by_uuids(
             payload.uuids,
@@ -592,7 +595,7 @@ async def fetch_from_edm_soap(
     user: InvoiceImporter,
     db: DBSession,
 ) -> list[PurchaseInvoiceRead]:
-    client = EDMSoapClient()
+    client, _source = await resolve_edm_client(db)
     try:
         xml_docs = await client.fetch_incoming_invoices(
             payload.start_date,

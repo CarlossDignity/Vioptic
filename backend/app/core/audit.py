@@ -17,7 +17,15 @@ from app.models.enums import AuditAction
 from app.models.models import AuditLog, User
 
 SENSITIVE_FIELDS = frozenset(
-    {"hashed_password", "password", "raw_xml", "api_key", "api_secret", "webhook_secret"}
+    {
+        "hashed_password",
+        "password",
+        "edm_password",
+        "raw_xml",
+        "api_key",
+        "api_secret",
+        "webhook_secret",
+    }
 )
 
 @dataclass

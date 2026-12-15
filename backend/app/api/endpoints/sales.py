@@ -41,8 +41,9 @@ SalesViewer = Annotated[
     ),
 ]
 SalesCreator = Annotated[User, Depends(require_permission("pos", "create"))]
-SalesEditor = Annotated[User, Depends(require_permission("pos", "edit"))]
-SalesCanceller = Annotated[User, Depends(require_permission("pos", "cancel"))]
+SalesEditor = Annotated[User, Depends(require_permission("daily_ledger", "edit"))]
+SalesCanceller = Annotated[User, Depends(require_permission("daily_ledger", "cancel"))]
+SalesDeleter = Annotated[User, Depends(require_permission("daily_ledger", "delete"))]
 
 router = APIRouter(prefix="/sales", tags=["Digital Sales Form (POS)"])
 
@@ -536,18 +537,16 @@ async def update_sale(
         for it in sale.items:
             if it.id != primary_lens_item.id:
                 it.lens_info = None
+    if payload.lens_price is not None and primary_lens_item is not None:
+        primary_lens_item.lens_price = round_money(payload.lens_price)
+        for it in sale.items:
+            if it.id != primary_lens_item.id:
+                it.lens_price = Decimal("0.00")
 
     if payload.cash_amount is not None or payload.card_amount is not None:
         new_cash = round_money(payload.cash_amount if payload.cash_amount is not None else sale.cash_amount)
         new_card = round_money(payload.card_amount if payload.card_amount is not None else sale.card_amount)
         new_total = round_money(new_cash + new_card)
-        perms = resolve_user_permissions(user)
-        can_edit_total = user.role == UserRole.ADMIN or perms.get("products", {}).get("edit", False)
-        if not can_edit_total and abs(new_total - sale.total_amount) > Decimal("0.01"):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Satış toplam tutarını değiştirme yetkiniz yok; yalnızca nakit/kart dağılımını değiştirebilirsiniz.",
-            )
         sale.cash_amount = new_cash
         sale.card_amount = new_card
         sale.total_amount = new_total
@@ -586,3 +585,77 @@ async def update_sale(
         )
     ).scalar_one()
     return _to_read(refreshed)
+
+
+@router.delete("/{sale_id}")
+async def delete_sale(
+    sale_id: int,
+    user: SalesDeleter,
+    db: DBSession,
+) -> dict[str, str]:
+    sale = (
+        await db.execute(
+            select(SalesForm)
+            .options(selectinload(SalesForm.items))
+            .where(SalesForm.id == sale_id)
+        )
+    ).scalar_one_or_none()
+    if sale is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Satış formu bulunamadı.")
+    if user.role != UserRole.ADMIN and sale.branch_id != user.branch_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Yalnızca kendi şubenizdeki satışları silebilirsiniz.",
+        )
+
+    form_no = sale.form_no
+    old_snap = {
+        "form_no": sale.form_no,
+        "customer_name": sale.customer_name,
+        "cash_amount": str(sale.cash_amount),
+        "card_amount": str(sale.card_amount),
+        "total_amount": str(sale.total_amount),
+        "status": sale.status.value,
+    }
+
+    restored_pids: list[int] = []
+    if sale.status == SaleStatus.COMPLETED:
+        claim = await db.execute(
+            update(SalesForm)
+            .where(
+                SalesForm.id == sale_id,
+                SalesForm.status == SaleStatus.COMPLETED,
+            )
+            .values(status=SaleStatus.CANCELLED)
+        )
+        if (claim.rowcount or 0) == 1:
+            for item in sale.items:
+                restored_pids.append(item.product_id)
+                await db.execute(
+                    update(Product)
+                    .where(Product.id == item.product_id)
+                    .values(stock_quantity=Product.stock_quantity + item.quantity)
+                )
+
+    for item in list(sale.items):
+        await db.delete(item)
+    await db.delete(sale)
+
+    await record_audit_log(
+        db,
+        action=AuditAction.SALE_DELETE,
+        entity_type="SalesForm",
+        entity_id=sale_id,
+        user=user,
+        old_values=old_snap,
+        new_values={"stock_restored": bool(restored_pids)},
+        description=f"Satış kaydı kalıcı olarak silindi ({form_no}) - {old_snap['customer_name']}",
+    )
+    await db.commit()
+
+    if restored_pids:
+        from app.services.marketplace import trigger_auto_marketplace_sync
+
+        await trigger_auto_marketplace_sync(db, restored_pids)
+
+    return {"message": f"{form_no} numaralı satış kaydı silindi."}

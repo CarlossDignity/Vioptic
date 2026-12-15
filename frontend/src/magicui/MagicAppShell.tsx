@@ -22,6 +22,7 @@ import {
 
 import { BrandLogo } from "../components/AppleUI";
 import { DataManagementPage } from "../components/DataManagementPage";
+import { EdmSettingsPage } from "../components/EdmSettingsPage";
 import { MarketplacesPage } from "../components/MarketplacesPage";
 import { OpticalPosForm } from "../components/OpticalPosForm";
 import { PatientsPage } from "../components/PatientsPage";
@@ -55,6 +56,7 @@ export type MagicActiveTab =
   | "users"
   | "themes"
   | "data_admin"
+  | "edm_settings"
   | "marketplaces";
 
 const TAB_TITLES: Record<MagicActiveTab, string> = {
@@ -71,6 +73,7 @@ const TAB_TITLES: Record<MagicActiveTab, string> = {
   users: "Personel Yönetimi",
   themes: "Temalar",
   data_admin: "Veriler",
+  edm_settings: "EDM",
   marketplaces: "Pazaryerleri",
 };
 
@@ -268,6 +271,13 @@ export function MagicAppShell(props: MagicAppShellProps) {
     ...(isAdmin
       ? [
           {
+            id: "edm_settings",
+            label: "EDM",
+            icon: <FileCode2 className="h-[19px] w-[19px]" />,
+            active: activeTab === "edm_settings",
+            onClick: () => setActiveTab("edm_settings"),
+          },
+          {
             id: "marketplaces",
             label: "Pazaryerleri",
             icon: <Globe className="h-[19px] w-[19px]" />,
@@ -291,7 +301,7 @@ export function MagicAppShell(props: MagicAppShellProps) {
         ]
       : []),
   ].filter((item) =>
-    item.id === "themes" || item.id === "data_admin" || item.id === "marketplaces"
+    item.id === "themes" || item.id === "data_admin" || item.id === "edm_settings" || item.id === "marketplaces"
       ? isAdmin
       : canViewTab(user, item.id)
   );
@@ -386,8 +396,9 @@ export function MagicAppShell(props: MagicAppShellProps) {
                 token={token}
                 mode="form"
                 canCreate={canAction(user, "pos", "create")}
-                canEdit={canAction(user, "pos", "edit")}
-                canCancel={canAction(user, "pos", "cancel")}
+                canEdit={canAction(user, "daily_ledger", "edit")}
+                canCancel={canAction(user, "daily_ledger", "cancel")}
+                canDelete={canAction(user, "daily_ledger", "delete")}
               />
             </BlurFade>
           )}
@@ -398,8 +409,9 @@ export function MagicAppShell(props: MagicAppShellProps) {
                 token={token}
                 mode="history"
                 canCreate={canAction(user, "pos", "create")}
-                canEdit={canAction(user, "pos", "edit")}
-                canCancel={canAction(user, "pos", "cancel")}
+                canEdit={canAction(user, "daily_ledger", "edit")}
+                canCancel={canAction(user, "daily_ledger", "cancel")}
+                canDelete={canAction(user, "daily_ledger", "delete")}
               />
             </BlurFade>
           )}
@@ -450,6 +462,11 @@ export function MagicAppShell(props: MagicAppShellProps) {
           {activeTab === "data_admin" && isAdmin && (
             <BlurFade>
               <DataManagementPage token={token} />
+            </BlurFade>
+          )}
+          {activeTab === "edm_settings" && isAdmin && (
+            <BlurFade>
+              <EdmSettingsPage token={token} />
             </BlurFade>
           )}
           {activeTab === "marketplaces" && isAdmin && (

@@ -160,6 +160,7 @@ export function OpticalPosForm({
   canCreate = true,
   canEdit = true,
   canCancel = true,
+  canDelete = false,
 }: {
   skin?: V3Skin;
   token: string;
@@ -167,6 +168,7 @@ export function OpticalPosForm({
   canCreate?: boolean;
   canEdit?: boolean;
   canCancel?: boolean;
+  canDelete?: boolean;
 }) {
   const t = v3Vars(skin);
   const rowInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -241,10 +243,12 @@ export function OpticalPosForm({
     };
   }, [calendarOpen]);
 
-  // Cancel sale modal
   const [cancelTarget, setCancelTarget] = useState<SalesForm | null>(null);
   const [cancelReason, setCancelReason] = useState("Hasta iadesi");
   const [cancelBusy, setCancelBusy] = useState(false);
+
+  const [deleteTarget, setDeleteTarget] = useState<SalesForm | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   // Edit sale inline state
   const [editTarget, setEditTarget] = useState<SalesForm | null>(null);
@@ -359,6 +363,7 @@ export function OpticalPosForm({
         customer_address: editAddress.trim(),
         prescription_notes: editNotes.trim(),
         lens_info: formattedLensInfo,
+        lens_price: Number(parsedLensPrice.toFixed(2)),
         cash_amount: Math.max(0, Number(editCash) || 0),
         card_amount: Math.max(0, Number(editCard) || 0),
       });
@@ -700,6 +705,21 @@ export function OpticalPosForm({
       setMsg({ status: "danger", text: err instanceof Error ? err.message : "İptal başarısız." });
     } finally {
       setCancelBusy(false);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    try {
+      const res = await api.deleteSale(token, deleteTarget.id);
+      setMsg({ status: "success", text: res.message });
+      setDeleteTarget(null);
+      await load();
+    } catch (err) {
+      setMsg({ status: "danger", text: err instanceof Error ? err.message : "Satış silinemedi." });
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
@@ -1668,12 +1688,34 @@ export function OpticalPosForm({
                                       <RotateCcw className="h-3 w-3" /> İptal
                                     </button>
                                   )}
+                                  {canDelete && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setDeleteTarget(s)}
+                                      title="Kaydı Kalıcı Sil"
+                                      className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[5px] border border-[#F2D0D4] bg-[#C72232] px-2 text-[11.5px] font-medium text-white transition-colors hover:bg-[#A61B29]"
+                                    >
+                                      <Trash2 className="h-3 w-3" /> Sil
+                                    </button>
+                                  )}
                                 </div>
                               )
                             ) : (
-                              <V3Badge skin={skin} tone="danger">
-                                İptal
-                              </V3Badge>
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                <V3Badge skin={skin} tone="danger">
+                                  İptal
+                                </V3Badge>
+                                {canDelete && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeleteTarget(s)}
+                                    title="İptal Edilen Kaydı Sil"
+                                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[5px] border border-[#F2D0D4] bg-[#FFF5F6] px-2 text-[11.5px] font-medium text-[#C72232] transition-colors hover:bg-[#C72232] hover:text-white dark:border-[#4A2026] dark:bg-[#2A1518] dark:text-[#FF6B77]"
+                                  >
+                                    <Trash2 className="h-3 w-3" /> Sil
+                                  </button>
+                                )}
+                              </div>
                             )}
                           </td>
                         </tr>
@@ -1751,6 +1793,45 @@ export function OpticalPosForm({
             autoFocus
           />
         </V3FormField>
+      </V3Modal>
+
+      <V3Modal
+        skin={skin}
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title="Satış Kaydını Kalıcı Sil"
+        icon={<Trash2 className="h-5 w-5" />}
+        tone="error"
+        footer={
+          <>
+            <V3Button skin={skin} variant="secondary" size="sm" onClick={() => setDeleteTarget(null)}>
+              Vazgeç
+            </V3Button>
+            <V3Button
+              skin={skin}
+              variant="danger"
+              size="sm"
+              disabled={deleteBusy}
+              onClick={confirmDelete}
+            >
+              {deleteBusy ? "Siliniyor..." : "Kalıcı Sil"}
+            </V3Button>
+          </>
+        }
+      >
+        {deleteTarget && (
+          <div className="space-y-2 text-[13px]">
+            <p>
+              <strong>{deleteTarget.form_no}</strong> ({deleteTarget.customer_name} ·{" "}
+              {fmtTL(deleteTarget.total_amount)}) kaydını Günlük Kasa Defterinden kalıcı olarak silmek istiyor musunuz?
+            </p>
+            <p className="text-[12px] text-[#737373]">
+              {deleteTarget.status === "COMPLETED"
+                ? "Bu satış henüz iptal edilmediği için satılan ürünlerin stokları otomatik olarak geri eklenecektir."
+                : "Bu satış daha önce iptal edildiği için stok zaten iade edilmiştir; yalnızca kayıt defterden kaldırılır."}
+            </p>
+          </div>
+        )}
       </V3Modal>
     </div>
   );

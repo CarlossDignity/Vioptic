@@ -8,6 +8,8 @@ import type {
   DashboardSummary,
   EDMInvoicePreviewItem,
   EDMStatus,
+  EdmConfig,
+  EdmTestResult,
   ExecutiveOverview,
   HealthResponse,
   LensOption,
@@ -406,6 +408,7 @@ export const api = {
       customer_address?: string;
       prescription_notes?: string;
       lens_info?: string;
+      lens_price?: number;
       cash_amount?: number;
       card_amount?: number;
     }
@@ -415,6 +418,8 @@ export const api = {
       { method: "PATCH", body: JSON.stringify(payload) },
       token
     ),
+  deleteSale: (token: string, saleId: number) =>
+    request<{ message: string }>(`${API_BASE}/sales/${saleId}`, { method: "DELETE" }, token),
   createSale: (
     token: string,
     payload: {
@@ -533,4 +538,24 @@ export const api = {
     const qs = platform ? `?platform=${platform}&limit=40` : "?limit=40";
     return request<MarketplaceSyncLog[]>(`${API_BASE}/marketplaces/logs${qs}`, {}, token);
   },
+
+  getEdmSettings: (token: string) =>
+    request<EdmConfig>(`${API_BASE}/edm-settings`, {}, token),
+  updateEdmSettings: (
+    token: string,
+    payload: {
+      environment?: "LIVE" | "TEST";
+      wsdl_url?: string;
+      username?: string;
+      password?: string;
+      clear_password?: boolean;
+    }
+  ) =>
+    request<EdmConfig>(
+      `${API_BASE}/edm-settings`,
+      { method: "PUT", body: JSON.stringify(payload) },
+      token
+    ),
+  testEdmSettings: (token: string) =>
+    request<EdmTestResult>(`${API_BASE}/edm-settings/test`, { method: "POST" }, token),
 };

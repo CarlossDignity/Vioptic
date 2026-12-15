@@ -28,6 +28,7 @@ import {
 import { BrandLogo } from "../components/AppleUI";
 import { BranchLedgerDashboard } from "../components/BranchLedgerDashboard";
 import { DataManagementPage } from "../components/DataManagementPage";
+import { EdmSettingsPage } from "../components/EdmSettingsPage";
 import { ExecutiveSummaryPage } from "../components/ExecutiveSummaryPage";
 import { MarketplacesPage } from "../components/MarketplacesPage";
 import { OpticalPosForm } from "../components/OpticalPosForm";
@@ -66,6 +67,7 @@ export type UuiActiveTab =
   | "users"
   | "themes"
   | "data_admin"
+  | "edm_settings"
   | "marketplaces";
 
 const TAB_TITLES: Record<UuiActiveTab, string> = {
@@ -82,6 +84,7 @@ const TAB_TITLES: Record<UuiActiveTab, string> = {
   users: "Personel Yönetimi",
   themes: "Temalar",
   data_admin: "Veriler",
+  edm_settings: "EDM",
   marketplaces: "Pazaryerleri",
 };
 
@@ -223,6 +226,7 @@ export function UuiAppShell(props: UuiAppShellProps) {
     { id: "users", label: "Personel Yönetimi", icon: Users, adminOnly: true },
     ...(isAdmin
       ? [
+          { id: "edm_settings" as UuiActiveTab, label: "EDM", icon: FileCode2, adminOnly: true },
           { id: "marketplaces" as UuiActiveTab, label: "Pazaryerleri", icon: Globe, adminOnly: true },
           { id: "themes" as UuiActiveTab, label: "Temalar", icon: Palette, adminOnly: true },
           { id: "data_admin" as UuiActiveTab, label: "Veriler", icon: Database, adminOnly: true },
@@ -507,8 +511,9 @@ export function UuiAppShell(props: UuiAppShellProps) {
                 token={token}
                 mode="form"
                 canCreate={canAction(user, "pos", "create")}
-                canEdit={canAction(user, "pos", "edit")}
-                canCancel={canAction(user, "pos", "cancel")}
+                canEdit={canAction(user, "daily_ledger", "edit")}
+                canCancel={canAction(user, "daily_ledger", "cancel")}
+                canDelete={canAction(user, "daily_ledger", "delete")}
               />
             )}
             {activeTab === "daily_ledger" && (
@@ -518,8 +523,9 @@ export function UuiAppShell(props: UuiAppShellProps) {
                 token={token}
                 mode="history"
                 canCreate={canAction(user, "pos", "create")}
-                canEdit={canAction(user, "pos", "edit")}
-                canCancel={canAction(user, "pos", "cancel")}
+                canEdit={canAction(user, "daily_ledger", "edit")}
+                canCancel={canAction(user, "daily_ledger", "cancel")}
+                canDelete={canAction(user, "daily_ledger", "delete")}
               />
             )}
             {activeTab === "patients" && (
@@ -544,6 +550,7 @@ export function UuiAppShell(props: UuiAppShellProps) {
               />
             )}
             {activeTab === "data_admin" && isAdmin && <DataManagementPage token={token} />}
+            {activeTab === "edm_settings" && isAdmin && <EdmSettingsPage token={token} />}
             {activeTab === "marketplaces" && isAdmin && (
               <MarketplacesPage token={token} branches={branches} />
             )}

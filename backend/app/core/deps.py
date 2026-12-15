@@ -22,8 +22,8 @@ DBSession = Annotated[AsyncSession, Depends(get_db)]
 DEFAULT_ADMIN_PERMISSIONS: dict[str, dict[str, bool]] = {
     "executive_summary": {"view": True},
     "cash_ledger": {"view": True},
-    "daily_ledger": {"view": True},
-    "pos": {"view": True, "create": True, "edit": True, "cancel": True},
+    "daily_ledger": {"view": True, "edit": True, "cancel": True, "delete": True},
+    "pos": {"view": True, "create": True},
     "patients": {"view": True, "edit": True},
     "invoices": {"view": True, "import": True, "approve": True},
     "products": {"view": True, "edit": True},
@@ -35,8 +35,8 @@ DEFAULT_ADMIN_PERMISSIONS: dict[str, dict[str, bool]] = {
 DEFAULT_STAFF_PERMISSIONS: dict[str, dict[str, bool]] = {
     "executive_summary": {"view": False},
     "cash_ledger": {"view": True},
-    "daily_ledger": {"view": True},
-    "pos": {"view": True, "create": True, "edit": True, "cancel": True},
+    "daily_ledger": {"view": True, "edit": False, "cancel": False, "delete": False},
+    "pos": {"view": True, "create": True},
     "patients": {"view": True, "edit": True},
     "invoices": {"view": True, "import": True, "approve": False},
     "products": {"view": True, "edit": False},

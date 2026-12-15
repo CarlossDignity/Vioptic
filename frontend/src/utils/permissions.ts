@@ -33,15 +33,18 @@ export const PERMISSION_SCREENS: PermissionScreenDef[] = [
     actions: [
       { key: "view", label: "Görüntüle" },
       { key: "create", label: "Satış Yap" },
-      { key: "edit", label: "Satış Düzenle" },
-      { key: "cancel", label: "Satış İptal" },
     ],
   },
   {
     key: "daily_ledger",
     label: "Günlük Kasa Defteri",
     group: "Mağaza",
-    actions: [{ key: "view", label: "Görüntüle" }],
+    actions: [
+      { key: "view", label: "Görüntüle" },
+      { key: "edit", label: "Düzenle" },
+      { key: "cancel", label: "İptal Et" },
+      { key: "delete", label: "Sil" },
+    ],
   },
   {
     key: "patients",
@@ -101,8 +104,8 @@ export const PERMISSION_SCREENS: PermissionScreenDef[] = [
 export const DEFAULT_ADMIN_PERMISSIONS: UserPermissions = {
   executive_summary: { view: true },
   cash_ledger: { view: true },
-  pos: { view: true, create: true, edit: true, cancel: true },
-  daily_ledger: { view: true },
+  pos: { view: true, create: true },
+  daily_ledger: { view: true, edit: true, cancel: true, delete: true },
   patients: { view: true, edit: true },
   invoices: { view: true, import: true, approve: true },
   products: { view: true, edit: true },
@@ -114,8 +117,8 @@ export const DEFAULT_ADMIN_PERMISSIONS: UserPermissions = {
 export const DEFAULT_STAFF_PERMISSIONS: UserPermissions = {
   executive_summary: { view: false },
   cash_ledger: { view: true },
-  pos: { view: true, create: true, edit: true, cancel: true },
-  daily_ledger: { view: true },
+  pos: { view: true, create: true },
+  daily_ledger: { view: true, edit: false, cancel: false, delete: false },
   patients: { view: true, edit: true },
   invoices: { view: true, import: true, approve: false },
   products: { view: true, edit: false },

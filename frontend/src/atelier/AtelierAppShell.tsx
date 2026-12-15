@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 
 import { DataManagementPage } from "../components/DataManagementPage";
+import { EdmSettingsPage } from "../components/EdmSettingsPage";
 import { MarketplacesPage } from "../components/MarketplacesPage";
 import { OpticalPosForm } from "../components/OpticalPosForm";
 import { PatientsPage } from "../components/PatientsPage";
@@ -60,6 +61,7 @@ export type AtelierActiveTab =
   | "users"
   | "themes"
   | "data_admin"
+  | "edm_settings"
   | "marketplaces";
 
 const TAB_TITLES: Record<AtelierActiveTab, string> = {
@@ -76,6 +78,7 @@ const TAB_TITLES: Record<AtelierActiveTab, string> = {
   users: "Personel Yönetimi",
   themes: "Temalar",
   data_admin: "Veriler",
+  edm_settings: "EDM",
   marketplaces: "Pazaryerleri",
 };
 
@@ -228,6 +231,7 @@ export function AtelierAppShell(props: AtelierAppShellProps) {
     { id: "audit", label: "Denetim", icon: ShieldCheck, section: "sys" },
     ...(user.role === "ADMIN"
       ? [
+          { id: "edm_settings" as AtelierActiveTab, label: "EDM", icon: FileCode2, section: "sys" as const },
           { id: "marketplaces" as AtelierActiveTab, label: "Pazaryerleri", icon: Globe, section: "sys" as const },
           { id: "themes" as AtelierActiveTab, label: "Temalar", icon: Palette, section: "sys" as const },
           { id: "data_admin" as AtelierActiveTab, label: "Veriler", icon: Database, section: "sys" as const },
@@ -236,7 +240,7 @@ export function AtelierAppShell(props: AtelierAppShellProps) {
   ];
 
   const navItems = allNavItems.filter((item) =>
-    item.id === "themes" || item.id === "data_admin" || item.id === "marketplaces"
+    item.id === "themes" || item.id === "data_admin" || item.id === "edm_settings" || item.id === "marketplaces"
       ? user.role === "ADMIN"
       : canViewTab(user, item.id)
   );
@@ -592,8 +596,9 @@ export function AtelierAppShell(props: AtelierAppShellProps) {
                 token={token}
                 mode="form"
                 canCreate={canAction(user, "pos", "create")}
-                canEdit={canAction(user, "pos", "edit")}
-                canCancel={canAction(user, "pos", "cancel")}
+                canEdit={canAction(user, "daily_ledger", "edit")}
+                canCancel={canAction(user, "daily_ledger", "cancel")}
+                canDelete={canAction(user, "daily_ledger", "delete")}
               />
             )}
             {activeTab === "daily_ledger" && (
@@ -602,8 +607,9 @@ export function AtelierAppShell(props: AtelierAppShellProps) {
                 token={token}
                 mode="history"
                 canCreate={canAction(user, "pos", "create")}
-                canEdit={canAction(user, "pos", "edit")}
-                canCancel={canAction(user, "pos", "cancel")}
+                canEdit={canAction(user, "daily_ledger", "edit")}
+                canCancel={canAction(user, "daily_ledger", "cancel")}
+                canDelete={canAction(user, "daily_ledger", "delete")}
               />
             )}
             {activeTab === "patients" && (
@@ -646,6 +652,9 @@ export function AtelierAppShell(props: AtelierAppShellProps) {
             )}
             {activeTab === "data_admin" && user.role === "ADMIN" && (
               <DataManagementPage token={token} />
+            )}
+            {activeTab === "edm_settings" && user.role === "ADMIN" && (
+              <EdmSettingsPage token={token} />
             )}
             {activeTab === "marketplaces" && user.role === "ADMIN" && (
               <MarketplacesPage token={token} branches={branches} />

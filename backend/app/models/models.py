@@ -717,3 +717,28 @@ class MarketplaceProcessedOrder(Base):
     __table_args__ = (
         UniqueConstraint("platform", "external_order_id", name="uq_marketplace_processed_order"),
     )
+
+
+class EdmConfig(Base):
+    __tablename__ = "edm_configs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    environment: Mapped[str] = mapped_column(String(16), default="LIVE", nullable=False)
+    wsdl_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    username: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    password: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    last_test_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_test_ok: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
