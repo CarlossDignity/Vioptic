@@ -114,7 +114,7 @@ class AuditLog(Base):
     )
     username_snapshot: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     action: Mapped[AuditAction] = mapped_column(
-        SAEnum(AuditAction, name="audit_action_enum", native_enum=False),
+        SAEnum(AuditAction, name="audit_action_enum", native_enum=False, length=64),
         nullable=False,
         index=True,
     )
