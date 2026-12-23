@@ -156,6 +156,8 @@ export interface PurchaseInvoiceItem {
 
 export interface PurchaseInvoice {
   id: number;
+  branch_id: number;
+  branch_name: string | null;
   invoice_uuid: string;
   invoice_number: string;
   supplier_id: number;

@@ -337,11 +337,18 @@ export const api = {
       parsed_category?: string;
       custom_sku?: string;
       final_sale_price?: number;
-    }>
+    }>,
+    targetBranchId?: number
   ) =>
     request<PurchaseInvoice>(
       `${API_BASE}/invoices/${invoiceId}/approve`,
-      { method: "POST", body: JSON.stringify({ items }) },
+      {
+        method: "POST",
+        body: JSON.stringify({
+          items,
+          ...(targetBranchId ? { target_branch_id: targetBranchId } : {}),
+        }),
+      },
       token
     ),
 

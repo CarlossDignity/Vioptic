@@ -79,6 +79,7 @@ class InvoiceApproveLineOverride(BaseModel):
 
 class InvoiceApproveRequest(BaseModel):
     items: list[InvoiceApproveLineOverride] = Field(default_factory=list)
+    target_branch_id: Optional[int] = Field(default=None, ge=1)
     notes: Optional[str] = None
 
 class EDMFetchRequest(BaseModel):

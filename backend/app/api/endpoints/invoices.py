@@ -9,9 +9,16 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import selectinload
 
 from app.core.audit import model_to_dict, record_audit_log
-from app.core.deps import AdminUser, DBSession, require_permission, resolve_user_permissions
+from app.core.deps import (
+    AdminUser,
+    DBSession,
+    require_permission,
+    resolve_user_allowed_branch_ids,
+    resolve_user_permissions,
+)
 from app.models.enums import AuditAction, BarcodeType, InvoiceStatus, ProductCategory, RoundingRule, UserRole
 from app.models.models import (
+    Branch,
     Brand,
     Product,
     PurchaseInvoice,
@@ -234,8 +241,23 @@ async def _import_xml_content(
     all_brands = list((await db.execute(select(Brand))).scalars().all())
     auto_created_brands: list[str] = []
 
+    target_branch_id = user.branch_id
+    if parsed.detected_branch_code:
+        detected_branch = (
+            await db.execute(
+                select(Branch).where(
+                    Branch.code == parsed.detected_branch_code,
+                    Branch.is_active.is_(True),
+                )
+            )
+        ).scalar_one_or_none()
+        if detected_branch is not None:
+            allowed_ids = resolve_user_allowed_branch_ids(user)
+            if user.role == UserRole.ADMIN or detected_branch.id in allowed_ids:
+                target_branch_id = detected_branch.id
+
     invoice = PurchaseInvoice(
-        branch_id=user.branch_id,
+        branch_id=target_branch_id,
         invoice_uuid=parsed.invoice_uuid,
         invoice_number=parsed.invoice_number,
         supplier_id=supplier.id,
@@ -336,6 +358,7 @@ async def _import_xml_content(
                 invoice_id=invoice.id,
                 payload=InvoiceApproveRequest(
                     items=[],
+                    target_branch_id=invoice.branch_id,
                     notes="EDM API %100 eşleşme ile otomatik stoğa alındı.",
                 ),
                 user=user,
@@ -371,9 +394,11 @@ async def list_invoices(
             selectinload(PurchaseInvoice.supplier),
             selectinload(PurchaseInvoice.items).selectinload(PurchaseInvoiceItem.brand),
         )
-        .where(PurchaseInvoice.branch_id == user.branch_id)
         .order_by(PurchaseInvoice.created_at.desc(), PurchaseInvoice.id.desc())
     )
+    if user.role != UserRole.ADMIN:
+        allowed_ids = resolve_user_allowed_branch_ids(user)
+        stmt = stmt.where(PurchaseInvoice.branch_id.in_(allowed_ids))
     rows = (await db.execute(stmt)).scalars().all()
     return [_to_read(inv) for inv in rows]
 
@@ -396,10 +421,10 @@ async def get_invoice(
     ).scalar_one_or_none()
     if inv is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fatura bulunamadı.")
-    if inv.branch_id != user.branch_id:
+    if user.role != UserRole.ADMIN and inv.branch_id not in resolve_user_allowed_branch_ids(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Yalnızca kendi şubenizdeki faturaları görüntüleyebilirsiniz.",
+            detail="Yalnızca yetkili olduğunuz şubelerdeki faturaları görüntüleyebilirsiniz.",
         )
     return _to_read(inv)
 
@@ -531,10 +556,10 @@ async def get_invoice_html_preview(
     ).scalar_one_or_none()
     if inv is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fatura bulunamadı.")
-    if inv.branch_id != user.branch_id:
+    if user.role != UserRole.ADMIN and inv.branch_id not in resolve_user_allowed_branch_ids(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Yalnızca kendi şubenizdeki faturaları görüntüleyebilirsiniz.",
+            detail="Yalnızca yetkili olduğunuz şubelerdeki faturaları görüntüleyebilirsiniz.",
         )
     if not inv.raw_xml:
         raise HTTPException(
@@ -635,10 +660,11 @@ async def approve_invoice_to_stock(
     ).scalar_one_or_none()
     if invoice is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fatura bulunamadı.")
-    if invoice.branch_id != user.branch_id:
+    allowed_ids = resolve_user_allowed_branch_ids(user)
+    if user.role != UserRole.ADMIN and invoice.branch_id not in allowed_ids:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Yalnızca kendi şubenizdeki faturaları onaylayabilirsiniz.",
+            detail="Yalnızca yetkili olduğunuz şubelerdeki faturaları onaylayabilirsiniz.",
         )
     if invoice.status != InvoiceStatus.DRAFT:
         raise HTTPException(
@@ -646,15 +672,29 @@ async def approve_invoice_to_stock(
             detail=f"Sadece TASLAK (DRAFT) durumundaki faturalar onaylanabilir (Mevcut: {invoice.status.value}).",
         )
 
+    target_branch_id = payload.target_branch_id or invoice.branch_id
+    target_branch = (
+        await db.execute(
+            select(Branch).where(Branch.id == target_branch_id, Branch.is_active.is_(True))
+        )
+    ).scalar_one_or_none()
+    if target_branch is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Geçerli bir hedef şube seçilmelidir.")
+    if user.role != UserRole.ADMIN and target_branch_id not in allowed_ids:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Seçilen hedef şubeye stok işleme yetkiniz bulunmamaktadır.",
+        )
+
     now_utc = datetime.now(timezone.utc)
     claim_res = await db.execute(
         update(PurchaseInvoice)
         .where(
             PurchaseInvoice.id == invoice_id,
-            PurchaseInvoice.branch_id == user.branch_id,
             PurchaseInvoice.status == InvoiceStatus.DRAFT,
         )
         .values(
+            branch_id=target_branch_id,
             status=InvoiceStatus.APPROVED,
             approved_by_id=user.id,
             approved_at=now_utc,
@@ -665,6 +705,7 @@ async def approve_invoice_to_stock(
             status_code=status.HTTP_409_CONFLICT,
             detail="Fatura eşzamanlı olarak zaten onaylanmış.",
         )
+    invoice.branch_id = target_branch_id
 
     override_map = {ov.item_id: ov for ov in payload.items}
     created_products = 0
@@ -711,7 +752,7 @@ async def approve_invoice_to_stock(
             await db.execute(
                 select(Product)
                 .where(
-                    Product.branch_id == user.branch_id,
+                    Product.branch_id == target_branch_id,
                     Product.brand_id == brand.id,
                     Product.model_code == model_code,
                     Product.color_code == item.parsed_color_code,
@@ -735,7 +776,7 @@ async def approve_invoice_to_stock(
                 sku_taken = (
                     await db.execute(
                         select(Product.id).where(
-                            Product.branch_id == user.branch_id,
+                            Product.branch_id == target_branch_id,
                             Product.custom_sku == item.custom_sku,
                             Product.id != existing_prod.id,
                         )
@@ -773,7 +814,7 @@ async def approve_invoice_to_stock(
                 sku_taken = (
                     await db.execute(
                         select(Product.id).where(
-                            Product.branch_id == user.branch_id,
+                            Product.branch_id == target_branch_id,
                             Product.custom_sku == resolved_sku,
                         )
                     )
@@ -790,7 +831,7 @@ async def approve_invoice_to_stock(
                 resolved_category = ProductCategory.SUNGLASSES
 
             product = Product(
-                branch_id=user.branch_id,
+                branch_id=target_branch_id,
                 barcode=barcode,
                 barcode_type=BarcodeType.EAN13,
                 custom_sku=resolved_sku,
@@ -841,7 +882,7 @@ async def approve_invoice_to_stock(
             "updated_products": updated_products,
         },
         description=(
-            f"Fatura onaylandı ve stoğa alındı: {invoice.invoice_number} "
+            f"Fatura onaylandı ve {target_branch.name} stoğuna alındı: {invoice.invoice_number} "
             f"(+{created_products} yeni ürün, {updated_products} stok güncelleme)"
         ),
     )

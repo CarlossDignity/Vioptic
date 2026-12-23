@@ -30,6 +30,7 @@ import {
 } from "../components/AppleUI";
 import { api } from "../services/api";
 import type {
+  Branch,
   Brand,
   EDMInvoicePreviewItem,
   EDMStatus,
@@ -119,8 +120,10 @@ export function InvoicesPage({
   } | null>(null);
   const [invoices, setInvoices] = useState<PurchaseInvoice[]>([]);
   const [brands, setBrands] = useState<Brand[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
   const [sourceFilter, setSourceFilter] = useState<"APPROVED" | "PENDING">("APPROVED");
   const [selected, setSelected] = useState<PurchaseInvoice | null>(null);
+  const [targetBranchId, setTargetBranchId] = useState<number>(1);
   const [edits, setEdits] = useState<
     Record<
       number,
@@ -237,9 +240,14 @@ export function InvoicesPage({
 
   const load = useCallback(async () => {
     try {
-      const [invs, brs] = await Promise.all([api.listInvoices(token), api.listBrands(token)]);
+      const [invs, brs, brList] = await Promise.all([
+        api.listInvoices(token),
+        api.listBrands(token),
+        api.listBranches(token).catch(() => [] as Branch[]),
+      ]);
       setInvoices(invs);
       setBrands(brs);
+      setBranches(brList);
     } catch (err) {
       setFeedback({
         status: "danger",
@@ -314,6 +322,7 @@ export function InvoicesPage({
 
   const openInvoice = (inv: PurchaseInvoice) => {
     setSelected(inv);
+    setTargetBranchId(inv.branch_id || 1);
     const map: typeof edits = {};
     for (const item of inv.items) {
       map[item.id] = {
@@ -617,8 +626,11 @@ export function InvoicesPage({
           final_sale_price: e ? Number(e.final_sale_price) : Number(item.final_sale_price),
         };
       });
-      const approved = await api.approveInvoice(token, selected.id, itemsPayload);
-      setFeedback({ status: "success", text: `${approved.invoice_number} onaylandı.` });
+      const approved = await api.approveInvoice(token, selected.id, itemsPayload, targetBranchId);
+      setFeedback({
+        status: "success",
+        text: `${approved.invoice_number} onaylandı ve ${approved.branch_name || "hedef şube"} stoğuna eklendi.`,
+      });
       await load();
       openInvoice(approved);
     } catch (err) {
@@ -721,8 +733,7 @@ export function InvoicesPage({
           />
 
           <div className="space-y-4 p-5">
-            {/* Compact Financial Metadata Strip */}
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
               <div className="rounded-[11px] border border-[var(--hig-separator)] bg-[var(--hig-bg)]/60 px-3.5 py-2.5 lg:col-span-2">
                 <div className="text-[11px] text-[var(--hig-label-tertiary)]">Tedarikçi</div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -741,6 +752,28 @@ export function InvoicesPage({
                 <div className="font-mono text-[11px] text-[var(--hig-label-secondary)]">
                   VKN {selected.supplier_vkn} · {selected.invoice_date}
                 </div>
+              </div>
+              <div className="rounded-[11px] border border-[var(--hig-separator)] bg-[var(--hig-bg)]/60 px-3.5 py-2.5">
+                <div className="text-[11px] text-[var(--hig-label-tertiary)]">Hedef Şube</div>
+                {selected.status === "DRAFT" && canApprove && branches.length > 0 ? (
+                  <select
+                    value={targetBranchId}
+                    onChange={(e) => setTargetBranchId(Number(e.target.value))}
+                    className={`${CELL_INPUT} mt-1 w-full cursor-pointer font-semibold`}
+                  >
+                    {branches.map((br) => (
+                      <option key={br.id} value={br.id}>
+                        {br.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="mt-1">
+                    <AppleBadge tone={selected.branch_id === 2 ? "indigo" : "blue"}>
+                      {selected.branch_name || `Şube #${selected.branch_id}`}
+                    </AppleBadge>
+                  </div>
+                )}
               </div>
               <div className="rounded-[11px] border border-[var(--hig-separator)] bg-[var(--hig-bg)]/60 px-3.5 py-2.5">
                 <div className="text-[11px] text-[var(--hig-label-tertiary)]">İskonto</div>
@@ -1095,6 +1128,7 @@ export function InvoicesPage({
                   <tr className="border-b border-[var(--hig-separator)] text-left text-[11px] font-semibold tracking-[0.03em] uppercase text-[var(--hig-label-tertiary)]">
                     <th className="pb-2.5 pr-4">Fatura No</th>
                     <th className="pb-2.5 pr-4">Tedarikçi</th>
+                    <th className="pb-2.5 pr-4">Şube</th>
                     <th className="pb-2.5 pr-4">Tarih</th>
                     <th className="pb-2.5 pr-4">Kalem</th>
                     <th className="pb-2.5 pr-4">Kaynak</th>
@@ -1126,6 +1160,11 @@ export function InvoicesPage({
                               <AppleBadge tone="orange">Kayıtsız Tedarikçi</AppleBadge>
                             )}
                           </div>
+                        </td>
+                        <td className="py-3 pr-4">
+                          <AppleBadge tone={inv.branch_id === 2 ? "indigo" : "blue"}>
+                            {inv.branch_name || `Şube #${inv.branch_id}`}
+                          </AppleBadge>
                         </td>
                         <td className="py-3 pr-4 font-mono text-[12px] text-[var(--hig-label-secondary)] tabular-nums">
                           {inv.invoice_date}

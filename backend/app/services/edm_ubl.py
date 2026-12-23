@@ -232,6 +232,48 @@ class ParsedUBLInvoice:
     total_amount: Decimal
     items: list[ParsedInvoiceLine] = field(default_factory=list)
     skipped_lines_count: int = 0
+    detected_branch_code: Optional[str] = None
+
+
+def _match_branch_code_from_text(raw_text: str) -> Optional[str]:
+    if not raw_text:
+        return None
+    normalized = (fix_turkish_mojibake(raw_text) or raw_text).upper()
+    normalized = (
+        normalized.replace("İ", "I")
+        .replace("Ğ", "G")
+        .replace("Ş", "S")
+        .replace("Ü", "U")
+        .replace("Ö", "O")
+        .replace("Ç", "C")
+    )
+    has_atakum = bool(re.search(r"\b(ATAKUM|ALPARSLAN|55200)\b", normalized))
+    has_meydan = bool(
+        re.search(r"\b(MEYDAN|MEYDANI|KAPTANAGA|ORTAKLAR|ILKADIM|55000|55030)\b", normalized)
+    )
+    if has_atakum and not has_meydan:
+        return "ATAKUM"
+    if has_meydan and not has_atakum:
+        return "MEYDAN"
+    if has_atakum:
+        return "ATAKUM"
+    if has_meydan:
+        return "MEYDAN"
+    return None
+
+
+def detect_invoice_branch_code(root: etree._Element) -> Optional[str]:
+    for xpath in ("./cac:Delivery", "./cac:AccountingCustomerParty"):
+        nodes = root.xpath(xpath, namespaces=UBL_NS)
+        if not nodes:
+            continue
+        combined = " ".join(
+            t.strip() for n in nodes for t in n.itertext() if t and t.strip()
+        )
+        matched = _match_branch_code_from_text(combined)
+        if matched:
+            return matched
+    return None
 
 def _text(node: etree._Element | None, xpath: str) -> Optional[str]:
     if node is None:
@@ -536,6 +578,8 @@ def parse_ubl_tr_invoice(xml_content: bytes | str) -> ParsedUBLInvoice:
     if total_amount == Decimal("0.00"):
         total_amount = round_money(sum((i.line_total for i in items), Decimal("0.00")))
 
+    detected_branch_code = detect_invoice_branch_code(root)
+
     return ParsedUBLInvoice(
         invoice_uuid=invoice_uuid[:64],
         invoice_number=invoice_number[:64],
@@ -548,6 +592,7 @@ def parse_ubl_tr_invoice(xml_content: bytes | str) -> ParsedUBLInvoice:
         total_amount=round_money(total_amount),
         items=items,
         skipped_lines_count=skipped_lines_count,
+        detected_branch_code=detected_branch_code,
     )
 
 @dataclass
